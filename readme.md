@@ -62,8 +62,8 @@ graph LR
     classDef next fill:#88C0D0,stroke:#81A1C1,stroke-width:2px,color:#2E3440;
     classDef future fill:#3B4252,stroke:#D8DEE9,stroke-width:1px,color:#D8DEE9;
 
-    S1["<b>Stage 1: SW Pipeline</b><br/>1_sw_video_pipeline<br/>Codec & Latency Harness"]:::next -->
-    S2["<b>Stage 2: Wired SDR</b><br/>2_wired_pluto_loopback<br/>Dual Pluto Coax Baseline"]:::future -->
+    S1["<b>Stage 1: SW Pipeline</b><br/>1_sw_video_pipeline<br/>Verified: 48.2 ms"]:::done -->
+    S2["<b>Stage 2: Wired SDR</b><br/>2_wired_pluto_loopback<br/>Dual Pluto Coax Baseline"]:::next -->
     S3["<b>Stage 3: Wireless RF</b><br/>3_wireless_rf_link<br/>OTA Transmission & FEC"]:::future -->
     S4["<b>Stage 4: Orange Pi 5</b><br/>4_orangepi5_mpp_tx<br/>RK3588 Hardware VPU"]:::future -->
     S5["<b>Stage 5: Latency Opt</b><br/>5_fpv_latency_optimization<br/>Sub-100ms FPV Tuning"]:::future
@@ -71,13 +71,13 @@ graph LR
 
 ### Subproject Breakdown & Current Status
 
-| Stage | Subproject | Description | Status | Primary Blueprint |
-| :---: | :--- | :--- | :---: | :--- |
-| **Stage 1** | **`1_sw_video_pipeline`** | Software video capture, zero-latency encoding (H.264/H.265/MJPEG), UDP/RTP transport, zero-buffer playback, and automated millisecond optical latency benchmark harness. | <span style="color: #88C0D0;">**Starting Next**</span> | [Link](blueprints/1_sw_video_pipeline/overall.md) |
-| **Stage 2** | **`2_wired_pluto_loopback`** | Dual PlutoSDR wired RF loopback via coaxial cable and 30–40 dB attenuators. Recreates standard DVB-S modulation (`dvbs_tx.grc`, `leandvbtx`) to establish baseline DATV RF latency. | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/2_wired_pluto_loopback/overall.md) |
-| **Stage 3** | **`3_wireless_rf_link`** | Wireless over-the-air link transition using tuned antennas. Evaluates amateur/ISM band propagation, RSSI/SNR stability, and FEC code rate impact on packet loss and jitter. | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/3_wireless_rf_link/overall.md) |
-| **Stage 4** | **`4_orangepi5_mpp_tx`** | Transmitter migration to Orange Pi 5. Utilizes Rockchip MPP hardware VPU acceleration for zero-latency 1080p encoding streaming to PlutoSDR over USB 3.0. | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/4_orangepi5_mpp_tx/overall.md) |
-| **Stage 5** | **`5_fpv_latency_optimization`** | Aggressive latency reduction: intra-refresh slicing (zero I-frame burst), raw NALU/RTP streaming (bypassing MPEG-TS), MIPI-CSI camera ingest (<10 ms), and Linux KMS/DRM zero-copy display. | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/5_fpv_latency_optimization/overall.md) |
+| Stage | Subproject | Description | Status | Primary Blueprint | Verified Benchmark |
+| :---: | :--- | :--- | :---: | :--- | :--- |
+| **Stage 1** | **`1_sw_video_pipeline`** | Software video capture, zero-latency encoding (H.264/H.265/MJPEG), UDP/RTP transport, zero-buffer playback, and automated millisecond optical latency benchmark harness. | <span style="color: #A3BE8C;">**Complete & Signed Off**</span> | [Plan](blueprints/1_sw_video_pipeline/overall.md) / [Summary](blueprints/1_sw_video_pipeline/summary.md) | **48.2 ms** (720p60 MPP)<br>**58.6 ms** (1080p60 MPP) |
+| **Stage 2** | **`2_wired_pluto_loopback`** | PlutoSDR wired RF loopback via coaxial cable (using `-40 to -60 dB` software TX attenuation or 30–40 dB inline attenuators). Recreates standard DVB-S modulation (`leandvbtx` / `leandvb`) to establish baseline DATV RF latency. | <span style="color: #88C0D0;">**In Progress (Phase 2.0 Done)**</span> | [Link](blueprints/2_wired_pluto_loopback/overall.md) | **Phase 2.0 PASS** (180.1s)<br>Phase 2.1 Next |
+| **Stage 3** | **`3_wireless_rf_link`** | Wireless over-the-air link transition using tuned antennas. Evaluates amateur/ISM band propagation, RSSI/SNR stability, and FEC code rate impact on packet loss and jitter. | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/3_wireless_rf_link/overall.md) | Pending Stage 3 |
+| **Stage 4** | **`4_orangepi5_mpp_tx`** | Transmitter migration to Orange Pi 5. Utilizes Rockchip MPP hardware VPU acceleration for zero-latency 1080p encoding streaming to PlutoSDR over USB 3.0. | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/4_orangepi5_mpp_tx/overall.md) | Pending Stage 4 |
+| **Stage 5** | **`5_fpv_latency_optimization`** | Aggressive latency reduction: intra-refresh slicing (zero I-frame burst), raw NALU/RTP streaming (bypassing MPEG-TS), MIPI-CSI camera ingest (<10 ms), and Linux KMS/DRM zero-copy display. | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/5_fpv_latency_optimization/overall.md) | Pending Stage 5 |
 
 ---
 
@@ -118,7 +118,7 @@ graph LR
 - **Camera Sensors**:
   - Stages 1–4: Standard USB UVC webcam (1080p @ 30/60 fps).
   - Stage 5: Direct MIPI-CSI camera module (OV5647 / IMX415).
-- **RF Cabling & Safety**: SMA coaxial cable with 30–40 dB inline attenuators for wired loopback testing. Never connect TX directly to RX without inline attenuators.
+- **RF Cabling & Gain Control**: SMA coaxial cable for wired loopback testing, using either pre-stream software TX attenuation (`out_voltage0_hardwaregain = -40 to -60 dB` in `ad9361-phy` before enabling TX DMA) or 30–40 dB physical inline attenuators to prevent RX LNA saturation (`-10 dBm`).
 
 ---
 

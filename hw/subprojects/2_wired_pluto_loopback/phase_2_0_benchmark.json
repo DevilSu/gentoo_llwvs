@@ -1,0 +1,36 @@
+{
+  "subproject": "2_wired_pluto_loopback",
+  "phase": "2.0_sw_baseband_iq_loopback",
+  "test_timestamp": "2026-10-20 11:26:42",
+  "status": "PASS",
+  "failure_reason": null,
+  "parameters": {
+    "duration_requested_s": 180,
+    "duration_achieved_s": 180.1,
+    "video_source": "Synthetic Live Video Test Pattern with Clock Overlay (720p30)",
+    "resolution": "1280x720",
+    "framerate_fps": 30,
+    "video_codec": "H.264 (Baseline, zerolatency, bframes=0)",
+    "video_bitrate_kbps": 2000,
+    "modulation": "DVB-S QPSK",
+    "fec_code_rate": "1/2",
+    "symbol_rate_sps": 2000000,
+    "sample_rate_sps": 4000000,
+    "sample_format": "16-bit signed complex IQ (s16)",
+    "transport_mechanism": "In-Memory Linux Named FIFO (/tmp/gentoo_iq_pipe)",
+    "hardware_sdr_connected": false
+  },
+  "telemetry": {
+    "avg_cpu_percent": 12.44,
+    "max_cpu_percent": 15.3,
+    "avg_mem_percent": 27.57,
+    "total_telemetry_samples": 180
+  },
+  "gate_verification": {
+    "zero_hardware_dependency": true,
+    "uninterrupted_streaming_achieved": true,
+    "zero_pipeline_teardowns": true,
+    "gate_threshold_seconds": 180,
+    "meets_acceptance_criteria": true
+  }
+}

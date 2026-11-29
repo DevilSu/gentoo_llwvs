@@ -13,13 +13,14 @@ htmlcov/
 venv/
 env/
 
-# C / C++ build outputs
+# C / C++ build outputs & third-party DSP clones
 *.o
 *.so
 *.dylib
 *.a
 build/
 bin/
+sw/subprojects/2_wired_pluto_loopback/leansdr/
 
 # Video, audio & raw IQ dumps (exclude large capture logs, whitelist test samples)
 *.ts
