@@ -29,8 +29,8 @@ sw/subprojects/2_wired_pluto_loopback/leansdr/
 *.raw
 *.iq
 *.bin
-!samples/*.ts
-!samples/*.bin
+!**/samples/*.ts
+!**/samples/*.bin
 
 # GNU Radio runtime artifacts
 *.grc.bak

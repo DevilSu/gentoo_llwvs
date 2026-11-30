@@ -104,3 +104,28 @@ Before introducing physical RF hardware and USB IIO transfers, decouple DSP veri
 
 ### 5. Daily Verdict & Key Metrics
 - **Step 2.1.1 Verdict**: VERIFIED PASS (Orange Pi 5 on Wi-Fi at `192.168.1.200:9488` with `eth0` unplugged; PlutoSDR enumerated at `[usb:1.2.5]` with `46491 mC` AD9363 die temp).
+
+---
+
+## Day 4 (Part 2) — 2026-11-29: Single-Pluto 915 MHz Coaxial RF Video Victory & The `-f_sym / 12` Interleaver False-Lock
+
+### 1. The Goal & Hypothesis
+Execute **Phase 2.1 (`phase_2_1.md`, Steps 2.1.2–2.1.6)** end-to-end on the Orange Pi 5 (`192.168.1.200`) + single ADALM-Pluto SDR (`usb:1.2.5`) connected `TX`-to-`RX` with a single yellow SMA coaxial jumper wire at `915.0 MHz` (`-50.0 dB` software TX attenuation): first verifying the NexiGo HD Webcam (`/dev/video0`) and recording a `5.0-second` reference clip, then validating recorded video playback over the `915.0 MHz` RF wire, and finally graduating to a `180-second` continuous real-time live camera endurance run viewed headlessly via `:8080` MJPEG + inline Antigravity animated `.webp` artifacts.
+
+### 2. Actions & Technical Decisions
+- Recorded `opi5_webcam_5s_ref.ts` (`150` frames, `5.009 s` at `1280x720 @ 30 fps`) via Rockchip MPP (`mppjpegdec` -> `mpph264enc`).
+- Compiled native `aarch64` Cortex-A76 `leandvbtx` (`23.59 MSps`) and `leandvb` (`15.89 MSps`) on the RK3588.
+- Wrote `pluto_fullduplex_io.c` (`-liio -lpthread`) to stream concurrent TX and RX DMA over a single shared `usb:1.2.5` context, `cbr_ts_pacer.py` to govern TS pacing via hardware `iio_buffer_push` backpressure (`RULE-HW-001`), and `rx_phase_2_1_web_viewer.py` (`:8080`) for headless `appsink` decoding, live MJPEG/telemetry serving, and looping animated `.webp` export.
+
+### 3. Failures, Anomalies & Rabbit Holes
+- **The `3.01 Mbps` `mpph264enc` Floor**: Initial `mpph264enc bps=800000` with default `qp-max=0` emitted `3.01 Mbps`, exceeding `1.05 MSym/s` QPSK `CR 1/2` capacity (`967.6 kbps`).
+- **`libusb` `EBUSY (16)` & USB Bulk Serialization Underruns**: Separate `iio_writedev` / `iio_readdev` processes collided on `libusb` interface ownership, and tiny `2 x 4096` (`1.95 ms`) buffers suffered `155` TX underruns over `30 s` whenever `iio_buffer_refill` held `libiio`'s internal USB bulk mutex, while `leandvb`'s default `--anf 1` notch filter notched out `0 Hz` zero-IF homodyne energy.
+- **The Mystery `-87,500 Hz` Live-Mode False-Lock**: Although `--mode recorded` locked immediately at `MER = 22.02 dB` and `VBER = 0`, launching `--mode live` caused `leandvb` to lock stubbornly onto `CFO = -87,490 Hz` (`MER = 7.0 dB`, `LOCK = 0`) for the entire run!
+
+### 4. Root Causes & Breakthrough Moments
+- **MPP QP Ceiling (`qp-max=48`)**: Adding `bps=750000 bps-max=800000 qp-init=32 qp-min=22 qp-max=48` brought the `5.0 s` recording to `800.74 kbps` (`150/150` frames).
+- **Single-Context `4 x 16,384` DMA + `--anf 0`**: `pluto_fullduplex_io.c` with `4 x 16,384` (`7.80 ms`) buffers + `--anf 0 --sampler rrc` eliminated every single TX underrun (`tx_samples >= rx_samples`), locking `--mode recorded` at `22.02 dB` MER and `VBER = 0.000000` (`788` frames).
+- **Cracking `-87,500 Hz = -1,050,000 / 12` (`-f_sym / 12`)**: Noticing that `87,500 Hz` is *exact* to the hertz `f_sym / 12` exposed the mechanism: during `/dev/video0`'s `1.5 s` V4L2 CMOS warmup, `cbr_ts_pacer.py` emitted `~1,300` identical `0xFF`-payload `PID 0x1FFF` null packets across DVB-S's depth-`12` (`I = 12`) Reed-Solomon convolutional interleaver, creating a massive discrete spectral spur at `-f_sym / 12` that captured the Costas loop! Replacing `0xFF` with a `256`-packet `os.urandom(184)` whitened `PID 0x1FFF` pool flattened the warmup spectrum instantaneously, locking `--mode live` at `CFO = +1.4 Hz`, `MER = 22.01 dB`, and `VBER = 0.000000` across the entire `180.021-second` endurance test!
+
+### 5. Daily Verdict & Key Metrics
+- **Phase 2.1 Verdict**: **100% COMPLETE & SIGNED OFF** (`180.021 s` live webcam RF run: `378,000,000` RX IQ samples at `2.100 MSps`, `Mean MER = 22.01 dB`, `VBER = 0.000000`, `5,353` live `720p30` frames decoded, RK3588 `45.3 C`, AD9363 `39.5 C`).

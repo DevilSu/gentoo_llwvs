@@ -1,0 +1,44 @@
+{
+  "subproject": "2_wired_pluto_loopback",
+  "phase": "2.1_recorded_rf_loopback",
+  "timestamp": "2026-11-29 18:21:20",
+  "mode": "recorded",
+  "carrier_freq_hz": 915000000,
+  "sample_rate_sps": 2100000,
+  "symbol_rate_sps": 1050000,
+  "tx_gain_db": -50.0,
+  "rx_gain_db": 30.0,
+  "duration_requested_s": 30,
+  "duration_elapsed_s": 38.99,
+  "first_lock_time_s": 9.01,
+  "lock_drops": 0,
+  "mean_mer_db": 22.02,
+  "max_mer_db": 22.5,
+  "mean_cfo_hz": 7.9,
+  "steady_state_max_vber": 0.0,
+  "decoded_frames_total": 788,
+  "mean_decoded_fps": 31.88,
+  "opi5_rf_final": {
+    "mode": "recorded",
+    "lock": 1,
+    "mer_db": 22.0,
+    "vber": 0.0,
+    "cfo_hz": -20.0,
+    "ts_bytes_forwarded": 3582528,
+    "opi5_load": 0.4,
+    "opi5_temp_c": 45.3,
+    "pluto_io_summary": "ERROR: READ LINE: -9\n[pluto_io] DONE elapsed=30.009s tx_samples=63029248 rx_samples=63000000 rx_msps=2.099 rssi=\"67.50 dB\" kbufs=4 buf=16384"
+  },
+  "exported_assets": {
+    "ok": true,
+    "ring_frames_available": 134,
+    "webp_frames_written": 67,
+    "webp_bytes": 658364,
+    "jpg_bytes": 130537
+  },
+  "live_web_viewer_urls": [
+    "http://localhost:8080",
+    "http://192.168.1.197:8080",
+    "http://100.122.199.31:8080"
+  ]
+}

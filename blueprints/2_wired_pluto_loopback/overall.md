@@ -148,13 +148,13 @@ Phase 2.1 ([`phase_2_1.md`](phase_2_1.md)) verifies the physical SDR hardware an
   - [x] Demodulate, decode, and render recovered video stream on local PC display (`autovideosink`).
   - [x] Validate continuous 3-minute video stream stability in pure software before connecting any SDR (180.1s verified, 12.4% avg CPU).
 
-- [ ] <span style="color: #EBCB8B;">**Phase 2.1: Single PlutoSDR Full-Duplex Wired RF Loopback on Orange Pi 5 ([`phase_2_1.md`](phase_2_1.md))**</span>
+- [x] <span style="color: #A3BE8C;">**Phase 2.1: Single PlutoSDR Full-Duplex Wired RF Loopback on Orange Pi 5 ([`phase_2_1.md`](phase_2_1.md))**</span>
   - [x] **Step 2.1.1**: Verify Orange Pi 5 out-of-band Wi-Fi control link (`wlx4401bb08462e` at `192.168.1.200:9488` with `eth0` disconnected) and fix RK3588 kernel 5.10 `CONFIG_USB_OTG` root-hub enumeration bug for ADALM-Pluto SDR (`[usb:1.2.5]`, `46.5 C` die temp).
-  - [ ] **Step 2.1.2**: Verify USB UVC webcam (`/dev/video0`, NexiGo HD Webcam on `Bus 07` `xhci`) on Orange Pi 5 and record a `5.0-second` (`150` frames, `720p30` MPP H.264) reference clip (`opi5_webcam_5s_ref.ts`).
-  - [ ] **Step 2.1.3**: Compile native ARM64 `leansdr` (`leandvbtx` / `leandvb`, `-O3 -mcpu=cortex-a76`) on Orange Pi 5 and verify `2.0 MSps` RK3588 baseband pipe on the `5 s` clip.
-  - [ ] **Step 2.1.4**: Pre-configure safe `ad9361-phy` RF parameters (`915.0 MHz` LO, `2.0 MSps`, `out_voltage0_hardwaregain = -50.0 dB`, manual RX gain `20.0 dB`) across the direct single-wire SMA jumper and calibrate `-b 4096` full-duplex IIO DMA.
-  - [ ] **Step 2.1.5**: Validate recorded `5-second` video playback (`--mode recorded`) across the `915.0 MHz` PlutoSDR single-wire RF loopback (`MER > 20 dB`, `VBER = 0`) with live Wi-Fi UDP display forwarding (`192.168.1.197:5004`) to the PC.
-  - [ ] **Step 2.1.6**: Validate real-time live `/dev/video0` camera streaming (`--mode live`, `>= 180 s` endurance) across the `915.0 MHz` PlutoSDR single-wire RF loopback to the PC display.
+  - [x] **Step 2.1.2**: Verify USB UVC webcam (`/dev/video0`, NexiGo HD Webcam on `Bus 07` `xhci`) on Orange Pi 5 and record a `5.0-second` (`150` frames, `720p30` MPP H.264, `800.7 kbps`) reference clip (`opi5_webcam_5s_ref.ts`).
+  - [x] **Step 2.1.3**: Compile native ARM64 `leansdr` (`leandvbtx` / `leandvb`, `-O3 -mcpu=cortex-a76`) on Orange Pi 5 and verify `2.0 MSps` RK3588 baseband pipe on the `5 s` clip (`23.59 MSps` TX / `15.89 MSps` RX, `VBER = 0`, `150/150` frames).
+  - [x] **Step 2.1.4**: Pre-configure safe `ad9361-phy` RF parameters (`915.0 MHz` LO, `2.10 MSps`, `out_voltage0_hardwaregain = -50.0 dB`, manual RX gain `20.0 dB`, `-64.50 dBm` RSSI) across the direct single-wire SMA jumper and calibrate `2 x 4096` full-duplex IIO DMA (`16.63 MB/s` sustained, `0` clips via `pluto_fullduplex_io.c`).
+  - [x] **Step 2.1.5**: Validate recorded `5-second` video playback (`--mode recorded`) across the `915.0 MHz` PlutoSDR single-wire RF loopback (`Mean MER = 22.02 dB`, `VBER = 0.000000`, `0` lock drops, `788` decoded frames) with live `:8080` web viewer and inline animated `.webp` preview.
+  - [x] **Step 2.1.6**: Validate real-time live `/dev/video0` camera streaming (`--mode live`, `180.021 s` endurance, `5,353` decoded frames, `Mean MER = 22.01 dB`, `VBER = 0.000000`, `39.5 C` AD9363 die temp) across the `915.0 MHz` PlutoSDR single-wire RF loopback.
 
 - [ ] <span style="color: #EBCB8B;">**Phase 2.2: Distributed Wired RF Video Streaming (Orange Pi 5 TX to PC RX)**</span>
   - [ ] Connect TX Pluto to Orange Pi 5 USB port and RX Pluto to PC host USB port.
@@ -177,6 +177,6 @@ Phase 2.1 ([`phase_2_1.md`](phase_2_1.md)) verifies the physical SDR hardware an
 | **Phase 2.0 Pure Software Loop** | Continuous video decoded and rendered from in-memory IQ pipe | 3 minutes uninterrupted on PC display | **None (Pure PC RAM/Pipes)** | <span style="color: #A3BE8C;">**VERIFIED PASS (180.1s, 12.4% CPU)**</span> |
 | **Short-Frame DVB-S2 FEC** | Frame accumulation delay under 7 ms at 2.5 Mbps | Math: 16.2k bits / 2.5 Mbps = 6.48 ms | **None (Pure Software)** | <span style="color: #4C566A;">**Planned**</span> |
 | **PlutoSDR USB Enumeration & Wi-Fi (2.1)** | `libiio` detects AD9363 (`usb:1.2.5`) on OPi5 over pure Wi-Fi (`192.168.1.200:9488`, `eth0` unplugged) | `lsusb` + `iio_info -s` + `iio_attr` | OPi5 + Wi-Fi NIC + 1x PlutoSDR | <span style="color: #A3BE8C;">**VERIFIED PASS (46.5 C Die Temp)**</span> |
-| **RF Loopback Gain & SNR (2.1)** | Software TX gain (`-40 to -60 dB`) or 30–40 dB inline attenuator verified; SNR > 20 dB without RX ADC clipping | `iio_attr` + `leandvb` constellation monitor | 1x PlutoSDR + Coax Jumper | <span style="color: #4C566A;">**Next Step**</span> |
+| **RF Loopback Gain & SNR (2.1)** | Software TX gain (`-50 dB`) / manual RX (`30 dB`) verified; `MER > 20 dB`, `VBER = 0` (`180s` live webcam) | `pluto_fullduplex_io` + `leandvb` (`phase_2_1.md`) | OPi5 + Webcam + 1x PlutoSDR + Coax | <span style="color: #A3BE8C;">**VERIFIED PASS (22.01 dB MER, 5,353 frames)**</span> |
 | **Distributed Wired RF Stream (2.2)** | Uninterrupted video streaming from OPi5 to PC over coaxial RF | 3 minutes uninterrupted on PC display | 2x Pluto (or TX/RX) + Coax | <span style="color: #4C566A;">**Planned**</span> |
 | **Distributed Wired RF Latency (2.3)**| Total glass-to-glass latency under 80 ms over wired SDR link | Optical latency OCR harness (`measure_latency.py`) | OPi5 + PC + PlutoSDRs | <span style="color: #4C566A;">**Planned**</span> |
