@@ -6,9 +6,9 @@
 | :--- | :--- |
 | <span style="color: #EBCB8B;">**Project**</span> | Project Gentoo LLWVS (`gentoo_llwvs`) |
 | <span style="color: #EBCB8B;">**Subproject**</span> | `2_wired_pluto_loopback` (Stage 2 of 5) |
-| <span style="color: #EBCB8B;">**Hardware Target (TX)**</span> | **ADALM-Pluto SDR** (Phase 2.1+) / **None (Pure Software for Phase 2.0)** |
-| <span style="color: #EBCB8B;">**Hardware Target (RX)**</span> | **ADALM-Pluto SDR** (Phase 2.1+) / **None (Pure Software for Phase 2.0)** |
-| <span style="color: #EBCB8B;">**Host Workstation**</span> | **Linux PC Host Workstation** (Ubuntu 22.04 LTS / x86_64) |
+| <span style="color: #EBCB8B;">**Hardware Target (TX)**</span> | **Orange Pi 5 + ADALM-Pluto SDR (`usb:1.2.5`)** (Phase 2.1+) / **None (Pure Software for Phase 2.0)** |
+| <span style="color: #EBCB8B;">**Hardware Target (RX)**</span> | **Same ADALM-Pluto SDR (`usb:1.2.5`) on OPi5** (Phase 2.1) / **2nd ADALM-Pluto SDR on PC** (Phase 2.2+) / **None (Phase 2.0)** |
+| <span style="color: #EBCB8B;">**Host Workstation**</span> | **Linux PC Host Workstation** (`192.168.1.197`, Wi-Fi Control & Live Video Display Sink) |
 | <span style="color: #EBCB8B;">**Transport Link**</span> | In-Memory UNIX Pipe (Phase 2.0) / Coaxial SMA Cable with Software TX Attenuation `-40 to -60 dB` or 30–40 dB inline attenuators (Phase 2.1+) |
 | <span style="color: #EBCB8B;">**Carrier Frequency**</span> | Baseband IQ (Phase 2.0) / 915 MHz or 2.4 GHz ISM Bands (Phase 2.1+) |
 | <span style="color: #EBCB8B;">**Modulation / PHY**</span> | DVB-S2 QPSK with Short-Frame LDPC/BCH FEC (16,200 bits) |
@@ -23,7 +23,7 @@ Stage 2 transitions the ultra-low latency video pipeline from the direct Etherne
 
 To guarantee robust engineering execution and avoid conflating software DSP bugs with physical RF hardware issues:
 1. **Phase 2.0** establishes a self-contained **PC-Alone Pure Software Baseband IQ Loopback Test (Zero Hardware)**. The PC captures its webcam, encodes zero-latency H.264, modulates to DVB-S2 Short-Frame complex IQ baseband samples, and pipes them directly through an in-memory UNIX FIFO (`/tmp/iq_pipe`) to the demodulator and display. **No PlutoSDR hardware is connected or required.**
-2. **Phase 2.1** introduces a single ADALM-Pluto SDR operating in full-duplex (simultaneous TX and RX on the same unit via independent AD9363 signal chains) connected to the PC host to calibrate `libiio` USB endpoint buffer depths, verify near-zero CFO via the shared 40 MHz reference clock, and validate wired SMA coaxial loopback using pre-stream software TX `hardwaregain` attenuation (`-40 dB` to `-60 dB`) or 30–40 dB physical inline attenuation.
+2. **Phase 2.1** ([`phase_2_1.md`](phase_2_1.md)) introduces the single **ADALM-Pluto SDR (`usb:1.2.5`)** attached directly to the **Orange Pi 5 (`192.168.1.200`)** operating in full-duplex mode (simultaneous TX and RX on the same PlutoSDR unit via independent AD9363 signal chains). It calibrates `libiio` USB 2.0 endpoint buffer depths at `2.0 MSps`, verifies near-zero CFO via the shared onboard `40 MHz` TCXO, validates physical TX-to-RX RF loopback using pre-stream software TX `hardwaregain` attenuation (`-50.0 dB`) or 30–40 dB inline attenuation, and forwards the RF-demodulated video stream over Wi-Fi (`ATT65CZfUI`) to the Linux PC host (`192.168.1.197`) for live screen rendering.
 3. **Phase 2.2** establishes distributed wired RF streaming across the Orange Pi 5 (TX SDR) and PC host (RX SDR).
 4. **Phase 2.3** benchmarks optical glass-to-glass latency and isolates the exact SDR modulation adder over Stage 1.
 
@@ -111,9 +111,9 @@ In SDR, the physical radio simply acts as an analog mixer and ADC/DAC interface;
 
 ---
 
-### <span style="color: #81A1C1;">**2.3 Phase 2.1 Architecture: Single PlutoSDR Full-Duplex RF Loopback**</span>
+### <span style="color: #81A1C1;">**2.3 Phase 2.1 Architecture: Single PlutoSDR Full-Duplex RF Loopback on Orange Pi 5**</span>
 
-Phase 2.1 verifies the physical SDR hardware by running simultaneous transmission and reception on the **exact same single ADALM-Pluto SDR unit** connected to the Linux PC host:
+Phase 2.1 ([`phase_2_1.md`](phase_2_1.md)) verifies the physical SDR hardware and ARM64 DSP pipeline by running simultaneous transmission and reception on the **exact same single ADALM-Pluto SDR unit (`usb:1.2.5`)** attached to the **Orange Pi 5 (`192.168.1.200`)**, while forwarding the RF-recovered MPEG-TS stream over Wi-Fi UDP to the Linux PC host (`192.168.1.197`) for live display:
 
 1. **Hardware Transceiver Full-Duplex Capability**:
    - The Analog Devices AD9363 contains completely independent transmit and receive signal chains on a single die: separate 12-bit DAC / ADC, separate FIR filter banks, independent TX/RX SMA ports, and two independent Fractional-N PLL synthesizers.
@@ -148,12 +148,13 @@ Phase 2.1 verifies the physical SDR hardware by running simultaneous transmissio
   - [x] Demodulate, decode, and render recovered video stream on local PC display (`autovideosink`).
   - [x] Validate continuous 3-minute video stream stability in pure software before connecting any SDR (180.1s verified, 12.4% avg CPU).
 
-- [ ] <span style="color: #EBCB8B;">**Phase 2.1: Single PlutoSDR USB IIO Setup & Wired Coaxial Loopback**</span>
-  - [x] Verify Orange Pi 5 out-of-band Wi-Fi control link (`wlx4401bb08462e` at `192.168.1.200:9488` with `eth0` disconnected).
-  - [x] Fix RK3588 kernel 5.10 `CONFIG_USB_OTG` root-hub enumeration bug and verify ADALM-Pluto SDR USB/IIO enumeration (`[usb:1.2.5]`, `ad9361-phy` die telemetry verified).
-  - [ ] Calibrate kernel IIO ring buffers (2 blocks x 8 kB) to eliminate driver-level sample queueing.
-  - [ ] Pre-configure `ad9361-phy` software TX attenuation (`out_voltage0_hardwaregain = -50.0 dB`) and manual RX gain (`20.0 dB`) prior to TX stream activation, and connect Pluto TX SMA port to RX SMA port via coaxial jumper (with optional 30–40 dB inline attenuator).
-  - [ ] Transmit and receive DVB-S2 QPSK video over the physical wired RF link; verify SNR and stability.
+- [ ] <span style="color: #EBCB8B;">**Phase 2.1: Single PlutoSDR Full-Duplex Wired RF Loopback on Orange Pi 5 ([`phase_2_1.md`](phase_2_1.md))**</span>
+  - [x] **Step 2.1.1**: Verify Orange Pi 5 out-of-band Wi-Fi control link (`wlx4401bb08462e` at `192.168.1.200:9488` with `eth0` disconnected) and fix RK3588 kernel 5.10 `CONFIG_USB_OTG` root-hub enumeration bug for ADALM-Pluto SDR (`[usb:1.2.5]`, `46.5 C` die temp).
+  - [ ] **Step 2.1.2**: Verify USB UVC webcam (`/dev/video0`, NexiGo HD Webcam on `Bus 07` `xhci`) on Orange Pi 5 and record a `5.0-second` (`150` frames, `720p30` MPP H.264) reference clip (`opi5_webcam_5s_ref.ts`).
+  - [ ] **Step 2.1.3**: Compile native ARM64 `leansdr` (`leandvbtx` / `leandvb`, `-O3 -mcpu=cortex-a76`) on Orange Pi 5 and verify `2.0 MSps` RK3588 baseband pipe on the `5 s` clip.
+  - [ ] **Step 2.1.4**: Pre-configure safe `ad9361-phy` RF parameters (`915.0 MHz` LO, `2.0 MSps`, `out_voltage0_hardwaregain = -50.0 dB`, manual RX gain `20.0 dB`) across the direct single-wire SMA jumper and calibrate `-b 4096` full-duplex IIO DMA.
+  - [ ] **Step 2.1.5**: Validate recorded `5-second` video playback (`--mode recorded`) across the `915.0 MHz` PlutoSDR single-wire RF loopback (`MER > 20 dB`, `VBER = 0`) with live Wi-Fi UDP display forwarding (`192.168.1.197:5004`) to the PC.
+  - [ ] **Step 2.1.6**: Validate real-time live `/dev/video0` camera streaming (`--mode live`, `>= 180 s` endurance) across the `915.0 MHz` PlutoSDR single-wire RF loopback to the PC display.
 
 - [ ] <span style="color: #EBCB8B;">**Phase 2.2: Distributed Wired RF Video Streaming (Orange Pi 5 TX to PC RX)**</span>
   - [ ] Connect TX Pluto to Orange Pi 5 USB port and RX Pluto to PC host USB port.
