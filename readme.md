@@ -63,8 +63,8 @@ graph LR
     classDef future fill:#3B4252,stroke:#D8DEE9,stroke-width:1px,color:#D8DEE9;
 
     S1["<b>Stage 1: SW Pipeline</b><br/>1_sw_video_pipeline<br/>Verified: 48.2 ms"]:::done -->
-    S2["<b>Stage 2: Wired SDR</b><br/>2_wired_pluto_loopback<br/>Dual Pluto Coax Baseline"]:::next -->
-    S3["<b>Stage 3: Wireless RF</b><br/>3_wireless_rf_link<br/>OTA Transmission & FEC"]:::future -->
+    S2["<b>Stage 2: Wired SDR</b><br/>2_wired_pluto_loopback<br/>1080p60: 138.5 ms raw"]:::done -->
+    S3["<b>Stage 3: Wireless RF</b><br/>3_wireless_rf_link<br/>OTA Transmission & FEC"]:::next -->
     S4["<b>Stage 4: Orange Pi 5</b><br/>4_orangepi5_mpp_tx<br/>RK3588 Hardware VPU"]:::future -->
     S5["<b>Stage 5: Latency Opt</b><br/>5_fpv_latency_optimization<br/>Sub-100ms FPV Tuning"]:::future
 ```
@@ -74,10 +74,10 @@ graph LR
 | Stage | Subproject | Description | Status | Primary Blueprint | Verified Benchmark |
 | :---: | :--- | :--- | :---: | :--- | :--- |
 | **Stage 1** | **`1_sw_video_pipeline`** | Software video capture, zero-latency encoding (H.264/H.265/MJPEG), UDP/RTP transport, zero-buffer playback, and automated millisecond optical latency benchmark harness. | <span style="color: #A3BE8C;">**Complete & Signed Off**</span> | [Plan](blueprints/1_sw_video_pipeline/overall.md) / [Summary](blueprints/1_sw_video_pipeline/summary.md) | **48.2 ms** (720p60 MPP)<br>**58.6 ms** (1080p60 MPP) |
-| **Stage 2** | **`2_wired_pluto_loopback`** | PlutoSDR wired RF loopback via coaxial cable (using `-50 dB` software TX attenuation or 30–40 dB inline attenuators). Recreates standard DVB-S modulation (`leandvbtx` / `leandvb`) to establish baseline DATV RF latency. | <span style="color: #88C0D0;">**In Progress (Phases 2.0 & 2.1 Done)**</span> | [Link](blueprints/2_wired_pluto_loopback/overall.md) | **Phase 2.1 PASS** (`22.01 dB` MER, `0` VBER)<br>Phase 2.2 Next |
-| **Stage 3** | **`3_wireless_rf_link`** | Wireless over-the-air link transition using tuned antennas. Evaluates amateur/ISM band propagation, RSSI/SNR stability, and FEC code rate impact on packet loss and jitter. | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/3_wireless_rf_link/overall.md) | Pending Stage 3 |
-| **Stage 4** | **`4_orangepi5_mpp_tx`** | Transmitter migration to Orange Pi 5. Utilizes Rockchip MPP hardware VPU acceleration for zero-latency 1080p encoding streaming to PlutoSDR over USB 3.0. | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/4_orangepi5_mpp_tx/overall.md) | Pending Stage 4 |
-| **Stage 5** | **`5_fpv_latency_optimization`** | Aggressive latency reduction: intra-refresh slicing (zero I-frame burst), raw NALU/RTP streaming (bypassing MPEG-TS), MIPI-CSI camera ingest (<10 ms), and Linux KMS/DRM zero-copy display. | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/5_fpv_latency_optimization/overall.md) | Pending Stage 5 |
+| **Stage 2** | **`2_wired_pluto_loopback`** | Distributed dual-PlutoSDR `915.0 MHz` coaxial RF loopback (`Orange Pi 5 TX -> Linux PC RX`, `0` Wi-Fi video). Zero-copy `V4L2 -> MPP MJPEG -> VEPU580` hardware Rolling Intra-Refresh (GDR) + zero-buffer `leandvbtx_ll` (`CR 7/8`, `3.225 Mbps` TS). | <span style="color: #A3BE8C;">**Complete**</span> *(RF stable; `< 80 ms` gate gap logged)* | [Plan](blueprints/2_wired_pluto_loopback/overall.md) / [Summary](blueprints/2_wired_pluto_loopback/summary.md) | **`138.5 ms`** Chrome / **`~110 ms`** native / **`~91.6 ms`** to RAM<br>(`1080p60`, `0` drops, `VBER=0`, `22.43 dB` MER) |
+| **Stage 3** | **`3_wireless_rf_link`** | Wireless over-the-air link transition using tuned `915 MHz` / `2.45 GHz` SMA antennas, `slow_attack` RX AGC, battery-powered walk-around testing, and FEC sweep (`CR 7/8`, `3/4`, `2/3`, `1/2`). | <span style="color: #88C0D0;">**Next Up (`phase_3_1.md` Ready)**</span> | [Plan](blueprints/3_wireless_rf_link/overall.md) / [Phase 3.1](blueprints/3_wireless_rf_link/phase_3_1.md) | Ready for OTA test |
+| **Stage 4** | **`4_orangepi5_mpp_tx`** | Autonomous Orange Pi 5 field TX appliance (`systemd` zero-Wi-Fi boot, battery/thermal profiling, `H.265` GDR). *Core zero-copy RK3588 MPP TX already delivered early in Stage 2 (`5.9%` CPU).* | <span style="color: #EBCB8B;">**Planned**</span> *(MPP TX done)* | [Link](blueprints/4_orangepi5_mpp_tx/overall.md) | `5.9%` CPU, `8.21 ms` dec+enc *(Stage 2)* |
+| **Stage 5** | **`5_fpv_latency_optimization`** | Breaking the `< 80 ms` physical floor (`~55 ms` target): Zynq-7010 FPGA TX modulator offload (`-26 ms`), interleaver-free short-block FEC (`-14 ms`), MIPI-CSI `60–120 fps` ingest, and KMS/DRM display. *HW GDR already done in Stage 2.* | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/5_fpv_latency_optimization/overall.md) | Pending Stage 5 |
 
 ---
 

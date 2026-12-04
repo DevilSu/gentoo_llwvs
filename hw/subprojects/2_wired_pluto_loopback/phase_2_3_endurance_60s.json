@@ -1,0 +1,233 @@
+{
+  "elapsed_s": 60.02,
+  "wifi_window_s": 65.21,
+  "frames_decoded_window": 3600,
+  "avg_fps_window": 59.98,
+  "lock_drops_start": 0,
+  "lock_drops_end": 0,
+  "lock_drops_delta": 0,
+  "mean_mer_db": 22.43,
+  "min_mer_db": 21.3,
+  "max_mer_db": 23.0,
+  "max_vber": 0.0,
+  "mean_std_dt_ms": 3.71,
+  "mean_p95_dt_ms": 22.6,
+  "worst_max_dt_ms": 37.35,
+  "opi5_wifi_tx_bytes_delta": 24874,
+  "opi5_wifi_tx_kbps": 3.05,
+  "pluto_tx_temp_raw": "0",
+  "pluto_rx_temp_raw": "0",
+  "config": "1920x1080@60fps zero-copy V4L2(2)->MPP MJPEG->VEPU580 GDR 1.7/1.9Mbps + leandvbtx_ll (--fill) tx_k=6 tx_pipe=65536 4.00MSps CR7/8 rx_b=16384 rx_k=12 rx_pipe=131072 bf=2",
+  "snapshots": [
+    {
+      "t_s": 0.0,
+      "boot_id": "1796362287419",
+      "rx_running": true,
+      "local_scene": "motion_timer",
+      "local_timer_mode": true,
+      "decoded_frames": 298,
+      "width": 1920,
+      "height": 1080,
+      "rx_fps": 59.99,
+      "jitter": {
+        "samples": 283,
+        "mean_dt_ms": 16.68,
+        "std_dt_ms": 4.14,
+        "p95_dt_ms": 21.17,
+        "min_dt_ms": 7.8,
+        "max_dt_ms": 34.18
+      },
+      "rf": {
+        "mode": "live",
+        "code_rate": "7/8",
+        "pc_rx_uri": "usb:1.2.5",
+        "lock": 1,
+        "first_lock_ms": 401.2,
+        "lock_drops": 0,
+        "mer_db": 23.0,
+        "vber": 0.0,
+        "cfo_hz": 1505.0
+      }
+    },
+    {
+      "t_s": 10.01,
+      "boot_id": "1796362287419",
+      "rx_running": true,
+      "local_scene": "motion_timer",
+      "local_timer_mode": true,
+      "decoded_frames": 897,
+      "width": 1920,
+      "height": 1080,
+      "rx_fps": 60.33,
+      "jitter": {
+        "samples": 300,
+        "mean_dt_ms": 16.67,
+        "std_dt_ms": 3.86,
+        "p95_dt_ms": 22.1,
+        "min_dt_ms": 7.78,
+        "max_dt_ms": 33.72
+      },
+      "rf": {
+        "mode": "live",
+        "code_rate": "7/8",
+        "pc_rx_uri": "usb:1.2.5",
+        "lock": 1,
+        "first_lock_ms": 401.2,
+        "lock_drops": 0,
+        "mer_db": 21.3,
+        "vber": 0.0,
+        "cfo_hz": 1180.0
+      }
+    },
+    {
+      "t_s": 20.02,
+      "boot_id": "1796362287419",
+      "rx_running": true,
+      "local_scene": "motion_timer",
+      "local_timer_mode": true,
+      "decoded_frames": 1498,
+      "width": 1920,
+      "height": 1080,
+      "rx_fps": 60.13,
+      "jitter": {
+        "samples": 300,
+        "mean_dt_ms": 16.66,
+        "std_dt_ms": 4.34,
+        "p95_dt_ms": 24.16,
+        "min_dt_ms": 7.87,
+        "max_dt_ms": 37.35
+      },
+      "rf": {
+        "mode": "live",
+        "code_rate": "7/8",
+        "pc_rx_uri": "usb:1.2.5",
+        "lock": 1,
+        "first_lock_ms": 401.2,
+        "lock_drops": 0,
+        "mer_db": 21.8,
+        "vber": 0.0,
+        "cfo_hz": 1533.0
+      }
+    },
+    {
+      "t_s": 30.02,
+      "boot_id": "1796362287419",
+      "rx_running": true,
+      "local_scene": "motion_timer",
+      "local_timer_mode": true,
+      "decoded_frames": 2098,
+      "width": 1920,
+      "height": 1080,
+      "rx_fps": 59.99,
+      "jitter": {
+        "samples": 300,
+        "mean_dt_ms": 16.67,
+        "std_dt_ms": 3.15,
+        "p95_dt_ms": 20.89,
+        "min_dt_ms": 7.81,
+        "max_dt_ms": 35.58
+      },
+      "rf": {
+        "mode": "live",
+        "code_rate": "7/8",
+        "pc_rx_uri": "usb:1.2.5",
+        "lock": 1,
+        "first_lock_ms": 401.2,
+        "lock_drops": 0,
+        "mer_db": 22.6,
+        "vber": 0.0,
+        "cfo_hz": 1189.0
+      }
+    },
+    {
+      "t_s": 40.02,
+      "boot_id": "1796362287419",
+      "rx_running": true,
+      "local_scene": "motion_timer",
+      "local_timer_mode": true,
+      "decoded_frames": 2698,
+      "width": 1920,
+      "height": 1080,
+      "rx_fps": 59.91,
+      "jitter": {
+        "samples": 300,
+        "mean_dt_ms": 16.67,
+        "std_dt_ms": 2.79,
+        "p95_dt_ms": 20.68,
+        "min_dt_ms": 8.15,
+        "max_dt_ms": 25.49
+      },
+      "rf": {
+        "mode": "live",
+        "code_rate": "7/8",
+        "pc_rx_uri": "usb:1.2.5",
+        "lock": 1,
+        "first_lock_ms": 401.2,
+        "lock_drops": 0,
+        "mer_db": 22.9,
+        "vber": 0.0,
+        "cfo_hz": 1234.0
+      }
+    },
+    {
+      "t_s": 50.02,
+      "boot_id": "1796362287419",
+      "rx_running": true,
+      "local_scene": "motion_timer",
+      "local_timer_mode": true,
+      "decoded_frames": 3298,
+      "width": 1920,
+      "height": 1080,
+      "rx_fps": 60.12,
+      "jitter": {
+        "samples": 300,
+        "mean_dt_ms": 16.66,
+        "std_dt_ms": 4.13,
+        "p95_dt_ms": 23.92,
+        "min_dt_ms": 7.76,
+        "max_dt_ms": 36.7
+      },
+      "rf": {
+        "mode": "live",
+        "code_rate": "7/8",
+        "pc_rx_uri": "usb:1.2.5",
+        "lock": 1,
+        "first_lock_ms": 401.2,
+        "lock_drops": 0,
+        "mer_db": 22.7,
+        "vber": 0.0,
+        "cfo_hz": 1408.0
+      }
+    },
+    {
+      "t_s": 60.02,
+      "boot_id": "1796362287419",
+      "rx_running": true,
+      "local_scene": "motion_timer",
+      "local_timer_mode": true,
+      "decoded_frames": 3898,
+      "width": 1920,
+      "height": 1080,
+      "rx_fps": 60.14,
+      "jitter": {
+        "samples": 300,
+        "mean_dt_ms": 16.66,
+        "std_dt_ms": 3.99,
+        "p95_dt_ms": 23.87,
+        "min_dt_ms": 8.21,
+        "max_dt_ms": 32.7
+      },
+      "rf": {
+        "mode": "live",
+        "code_rate": "7/8",
+        "pc_rx_uri": "usb:1.2.5",
+        "lock": 1,
+        "first_lock_ms": 401.2,
+        "lock_drops": 0,
+        "mer_db": 22.7,
+        "vber": 0.0,
+        "cfo_hz": 1189.0
+      }
+    }
+  ]
+}

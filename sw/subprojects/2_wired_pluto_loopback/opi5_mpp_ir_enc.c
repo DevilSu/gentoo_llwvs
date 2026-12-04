@@ -18,11 +18,16 @@
 //      PAT (0x0000) / PMT (0x0020) directly to stdout (or --raw Annex-B).
 // ==============================================================================
 #include <errno.h>
+#include <fcntl.h>
+#include <linux/videodev2.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,8 +36,28 @@
 #include <rockchip/mpp_meta.h>
 #include <rockchip/mpp_packet.h>
 #include <rockchip/rk_mpi.h>
+#include <rockchip/rk_vdec_cmd.h>
 #include <rockchip/rk_venc_cfg.h>
 #include <rockchip/rk_venc_cmd.h>
+
+static int xioctl(int fd, unsigned long req, void *arg) {
+    int r;
+    do {
+        r = ioctl(fd, req, arg);
+    } while (r == -1 && errno == EINTR);
+    return r;
+}
+
+typedef struct {
+    void *ptr;
+    size_t len;
+} V4l2Buf;
+
+static double mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000.0 + ts.tv_nsec * 1e-6;
+}
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -283,6 +308,8 @@ int main(int argc, char **argv) {
     int refresh_mode = 0;  // 0 = MB row sweep, 1 = MB column sweep
     int ir_qp_delta = 0;   // Optional relative QP delta when using legacy ROI mode
     int stats = 0;
+    const char *v4l2_dev = NULL; // Optional direct zero-copy V4L2 MJPEG -> MPP DEC -> MPP ENC
+    int v4l2_buf_count = 2;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--width") && i + 1 < argc) width = atoi(argv[++i]);
@@ -300,6 +327,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--roi-mode") && i + 1 < argc) use_roi_mode = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--refresh-mode") && i + 1 < argc) refresh_mode = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ir-qp") && i + 1 < argc) ir_qp_delta = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--v4l2") && i + 1 < argc) v4l2_dev = argv[++i];
+        else if (!strcmp(argv[i], "--v4l2-bufs") && i + 1 < argc) v4l2_buf_count = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--raw")) raw_mode = 1;
         else if (!strcmp(argv[i], "--stats")) stats = 1;
     }
@@ -436,6 +465,8 @@ int main(int argc, char **argv) {
     MppBufferGroup buf_grp = NULL;
     MppBuffer frm_buf = NULL;
     MppBuffer pkt_buf = NULL;
+    MppBuffer jpg_buf = NULL;
+    size_t frm_alloc_bytes = v4l2_dev ? ((size_t)h_stride * (size_t)v_stride * 2 + 65536) : mpp_frame_bytes;
     MppBufferType try_types[] = {
         MPP_BUFFER_TYPE_DRM,
         (MppBufferType)(MPP_BUFFER_TYPE_DRM | MPP_BUFFER_FLAGS_CACHABLE),
@@ -443,7 +474,7 @@ int main(int argc, char **argv) {
     };
     for (size_t t = 0; t < sizeof(try_types) / sizeof(try_types[0]); t++) {
         if (mpp_buffer_group_get_internal(&buf_grp, try_types[t]) == MPP_OK && buf_grp) {
-            if (mpp_buffer_get(buf_grp, &frm_buf, mpp_frame_bytes) == MPP_OK && frm_buf) {
+            if (mpp_buffer_get(buf_grp, &frm_buf, frm_alloc_bytes) == MPP_OK && frm_buf) {
                 break;
             }
             mpp_buffer_group_put(buf_grp);
@@ -451,7 +482,7 @@ int main(int argc, char **argv) {
         }
     }
     if (!frm_buf) {
-        fprintf(stderr, "[opi5_mpp_ir_enc] Failed to allocate MPP frame buffer (%zu B)!\n", mpp_frame_bytes);
+        fprintf(stderr, "[opi5_mpp_ir_enc] Failed to allocate MPP frame buffer (%zu B)!\n", frm_alloc_bytes);
         mpp_enc_cfg_deinit(cfg);
         mpp_destroy(ctx);
         return 1;
@@ -461,6 +492,102 @@ int main(int argc, char **argv) {
     if (!yuv_ptr) {
         fprintf(stderr, "[opi5_mpp_ir_enc] mpp_buffer_get_ptr returned NULL!\n");
         return 1;
+    }
+
+    // Optional direct V4L2 MJPEG -> Rockchip MPP MJPEG hardware decode into frm_buf (zero NV12 copy!)
+    int vfd = -1;
+    V4l2Buf vbufs[8];
+    memset(vbufs, 0, sizeof(vbufs));
+    int n_vbufs = 0;
+    MppCtx dec_ctx = NULL;
+    MppApi *dec_mpi = NULL;
+    MppFrame dec_frame = NULL;
+    uint8_t *jpg_ptr = NULL;
+    size_t jpg_cap = 2 * 1024 * 1024;
+    MppFrameFormat enc_fmt = MPP_FMT_YUV420SP;
+    int enc_hs = h_stride, enc_vs = v_stride;
+    int dec_fmt_synced = 0;
+
+    if (v4l2_dev) {
+        if (mpp_buffer_get(buf_grp, &jpg_buf, jpg_cap) != MPP_OK || !jpg_buf) {
+            fprintf(stderr, "[opi5_mpp_ir_enc] Failed to allocate jpg_buf\n");
+            return 1;
+        }
+        jpg_ptr = (uint8_t *)mpp_buffer_get_ptr(jpg_buf);
+
+        if (mpp_create(&dec_ctx, &dec_mpi) != MPP_OK) {
+            fprintf(stderr, "[opi5_mpp_ir_enc] dec mpp_create failed\n");
+            return 1;
+        }
+        MppPollType dec_to = MPP_POLL_BLOCK;
+        dec_mpi->control(dec_ctx, MPP_SET_INPUT_TIMEOUT, &dec_to);
+        dec_mpi->control(dec_ctx, MPP_SET_OUTPUT_TIMEOUT, &dec_to);
+        if (mpp_init(dec_ctx, MPP_CTX_DEC, MPP_VIDEO_CodingMJPEG) != MPP_OK) {
+            fprintf(stderr, "[opi5_mpp_ir_enc] dec mpp_init MJPEG failed\n");
+            return 1;
+        }
+        MppFrameFormat want_fmt = MPP_FMT_YUV420SP;
+        dec_mpi->control(dec_ctx, MPP_DEC_SET_OUTPUT_FORMAT, &want_fmt);
+
+        mpp_frame_init(&dec_frame);
+        mpp_frame_set_buffer(dec_frame, frm_buf);
+
+        vfd = open(v4l2_dev, O_RDWR | O_NONBLOCK);
+        if (vfd < 0) {
+            fprintf(stderr, "[opi5_mpp_ir_enc] open(%s) failed: %s\n", v4l2_dev, strerror(errno));
+            return 1;
+        }
+        struct v4l2_format vfmt;
+        memset(&vfmt, 0, sizeof(vfmt));
+        vfmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        vfmt.fmt.pix.width = (uint32_t)width;
+        vfmt.fmt.pix.height = (uint32_t)height;
+        vfmt.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
+        vfmt.fmt.pix.field = V4L2_FIELD_NONE;
+        if (xioctl(vfd, VIDIOC_S_FMT, &vfmt) < 0) {
+            fprintf(stderr, "[opi5_mpp_ir_enc] VIDIOC_S_FMT failed: %s\n", strerror(errno));
+            return 1;
+        }
+        struct v4l2_streamparm sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        sp.parm.capture.timeperframe.numerator = 1;
+        sp.parm.capture.timeperframe.denominator = (uint32_t)fps;
+        (void)xioctl(vfd, VIDIOC_S_PARM, &sp);
+
+        if (v4l2_buf_count < 2) v4l2_buf_count = 2;
+        if (v4l2_buf_count > 8) v4l2_buf_count = 8;
+        struct v4l2_requestbuffers req;
+        memset(&req, 0, sizeof(req));
+        req.count = (uint32_t)v4l2_buf_count;
+        req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        req.memory = V4L2_MEMORY_MMAP;
+        if (xioctl(vfd, VIDIOC_REQBUFS, &req) < 0 || req.count < 2) {
+            fprintf(stderr, "[opi5_mpp_ir_enc] VIDIOC_REQBUFS failed: %s\n", strerror(errno));
+            return 1;
+        }
+        n_vbufs = (int)req.count;
+        for (int b = 0; b < n_vbufs; b++) {
+            struct v4l2_buffer vb;
+            memset(&vb, 0, sizeof(vb));
+            vb.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            vb.memory = V4L2_MEMORY_MMAP;
+            vb.index = (uint32_t)b;
+            if (xioctl(vfd, VIDIOC_QUERYBUF, &vb) < 0) return 1;
+            vbufs[b].len = vb.length;
+            vbufs[b].ptr = mmap(NULL, vb.length, PROT_READ | PROT_WRITE, MAP_SHARED, vfd, vb.m.offset);
+            if (vbufs[b].ptr == MAP_FAILED) return 1;
+            if (xioctl(vfd, VIDIOC_QBUF, &vb) < 0) return 1;
+        }
+        enum v4l2_buf_type bt = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        if (xioctl(vfd, VIDIOC_STREAMON, &bt) < 0) {
+            fprintf(stderr, "[opi5_mpp_ir_enc] VIDIOC_STREAMON failed: %s\n", strerror(errno));
+            return 1;
+        }
+        if (stats) {
+            fprintf(stderr, "[opi5_mpp_ir_enc] V4L2 zero-copy active: %s %ux%u@%dfps bufs=%d\n",
+                    v4l2_dev, vfmt.fmt.pix.width, vfmt.fmt.pix.height, fps, n_vbufs);
+        }
     }
 
     uint8_t *au_buf = (uint8_t *)malloc(512 * 1024);
@@ -476,24 +603,114 @@ int main(int argc, char **argv) {
     roi_cfg.regions = &reg;
 
     size_t p_max = 0, p_sum = 0, p_cnt = 0;
+    double dec_ms_sum = 0.0, enc_ms_sum = 0.0;
 
     while (!g_stop && (max_frames <= 0 || (int)frame_idx < max_frames)) {
-        uint8_t *yuv = yuv_ptr;
-        if (in_vstride == v_stride) {
-            if (read_full(STDIN_FILENO, yuv, mpp_frame_bytes) != (ssize_t)mpp_frame_bytes) break;
+        double t_cap_done = 0.0, t_dec_done = 0.0;
+        if (v4l2_dev) {
+            struct pollfd pfd;
+            pfd.fd = vfd;
+            pfd.events = POLLIN;
+            int pr = poll(&pfd, 1, 2000);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (pr == 0) continue;
+
+            struct v4l2_buffer vb;
+            memset(&vb, 0, sizeof(vb));
+            vb.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            vb.memory = V4L2_MEMORY_MMAP;
+            if (xioctl(vfd, VIDIOC_DQBUF, &vb) < 0) {
+                if (errno == EAGAIN) continue;
+                break;
+            }
+            // If another newer frame is already queued in kernel, skip stale one immediately
+            while (1) {
+                struct v4l2_buffer vb2;
+                memset(&vb2, 0, sizeof(vb2));
+                vb2.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+                vb2.memory = V4L2_MEMORY_MMAP;
+                if (xioctl(vfd, VIDIOC_DQBUF, &vb2) == 0) {
+                    (void)xioctl(vfd, VIDIOC_QBUF, &vb);
+                    vb = vb2;
+                } else {
+                    break;
+                }
+            }
+            t_cap_done = mono_ms();
+            size_t jlen = vb.bytesused;
+            if (jlen < 512 || jlen > jpg_cap) {
+                (void)xioctl(vfd, VIDIOC_QBUF, &vb);
+                continue;
+            }
+            memcpy(jpg_ptr, vbufs[vb.index].ptr, jlen);
+            (void)xioctl(vfd, VIDIOC_QBUF, &vb);
+
+            MppPacket jpkt = NULL;
+            mpp_packet_init_with_buffer(&jpkt, jpg_buf);
+            mpp_packet_set_length(jpkt, jlen);
+            MppMeta jmeta = mpp_packet_get_meta(jpkt);
+            if (jmeta) mpp_meta_set_frame(jmeta, KEY_OUTPUT_FRAME, dec_frame);
+
+            if (dec_mpi->decode_put_packet(dec_ctx, jpkt) != MPP_OK) {
+                mpp_packet_deinit(&jpkt);
+                continue;
+            }
+            MppFrame dec_ret = NULL;
+            MPP_RET dr = dec_mpi->decode_get_frame(dec_ctx, &dec_ret);
+            mpp_packet_deinit(&jpkt);
+            if (dr != MPP_OK || !dec_ret) continue;
+
+            RK_U32 err = mpp_frame_get_errinfo(dec_ret) | mpp_frame_get_discard(dec_ret);
+            if (!err && !dec_fmt_synced) {
+                MppFrameFormat dfmt = (MppFrameFormat)(mpp_frame_get_fmt(dec_ret) & MPP_FRAME_FMT_MASK);
+                int dhs = (int)mpp_frame_get_hor_stride(dec_ret);
+                int dvs = (int)mpp_frame_get_ver_stride(dec_ret);
+                if (dhs <= 0) dhs = h_stride;
+                if (dvs <= 0) dvs = v_stride;
+                if (dfmt != enc_fmt || dhs != enc_hs || dvs != enc_vs) {
+                    enc_fmt = dfmt;
+                    enc_hs = dhs;
+                    enc_vs = dvs;
+                    mpp_enc_cfg_set_s32(cfg, "prep:hor_stride", enc_hs);
+                    mpp_enc_cfg_set_s32(cfg, "prep:ver_stride", enc_vs);
+                    mpp_enc_cfg_set_s32(cfg, "prep:format", enc_fmt);
+                    MPP_RET sr = mpi->control(ctx, MPP_ENC_SET_CFG, cfg);
+                    if (stats) {
+                        fprintf(stderr, "[opi5_mpp_ir_enc] Synced MJPEG dec fmt=%d hs=%d vs=%d (ret=%d)\n",
+                                (int)enc_fmt, enc_hs, enc_vs, sr);
+                    }
+                } else if (stats) {
+                    fprintf(stderr, "[opi5_mpp_ir_enc] MJPEG dec native NV12 hs=%d vs=%d (zero-copy!)\n",
+                            enc_hs, enc_vs);
+                }
+                dec_fmt_synced = 1;
+            }
+            if (dec_ret != dec_frame) mpp_frame_deinit(&dec_ret);
+            if (err) continue;
+            t_dec_done = mono_ms();
+            dec_ms_sum += (t_dec_done - t_cap_done);
         } else {
-            size_t yb = (size_t)width * (size_t)height;
-            if (read_full(STDIN_FILENO, yuv, yb) != (ssize_t)yb) break;
-            if (read_full(STDIN_FILENO, yuv + (size_t)h_stride * (size_t)v_stride, yb / 2) != (ssize_t)(yb / 2)) break;
+            uint8_t *yuv = yuv_ptr;
+            if (in_vstride == v_stride) {
+                if (read_full(STDIN_FILENO, yuv, mpp_frame_bytes) != (ssize_t)mpp_frame_bytes) break;
+            } else {
+                size_t yb = (size_t)width * (size_t)height;
+                if (read_full(STDIN_FILENO, yuv, yb) != (ssize_t)yb) break;
+                if (read_full(STDIN_FILENO, yuv + (size_t)h_stride * (size_t)v_stride, yb / 2) != (ssize_t)(yb / 2)) break;
+            }
+            t_dec_done = mono_ms();
         }
 
         MppFrame frame = NULL;
         mpp_frame_init(&frame);
         mpp_frame_set_width(frame, width);
         mpp_frame_set_height(frame, height);
-        mpp_frame_set_hor_stride(frame, h_stride);
-        mpp_frame_set_ver_stride(frame, v_stride);
-        mpp_frame_set_fmt(frame, MPP_FMT_YUV420SP);
+        mpp_frame_set_hor_stride(frame, enc_hs);
+        mpp_frame_set_ver_stride(frame, enc_vs);
+        mpp_frame_set_fmt(frame, enc_fmt);
         mpp_frame_set_buffer(frame, frm_buf);
         mpp_frame_set_eos(frame, 0);
 
@@ -541,6 +758,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "[opi5_mpp_ir_enc] encode_get_packet err=%d\n", ret);
             break;
         }
+        enc_ms_sum += (mono_ms() - t_dec_done);
 
         const uint8_t *pptr = (const uint8_t *)mpp_packet_get_pos(packet);
         size_t plen = mpp_packet_get_length(packet);
@@ -593,10 +811,25 @@ int main(int argc, char **argv) {
 
     if (stats && p_cnt > 0) {
         fprintf(stderr,
-                "[opi5_mpp_ir_enc] DONE frames=%llu steady_P_cnt=%zu avg=%.1f KB max=%.1f KB (%.2f Mbps)\n",
+                "[opi5_mpp_ir_enc] DONE frames=%llu steady_P_cnt=%zu avg=%.1f KB max=%.1f KB (%.2f Mbps) "
+                "dec_avg=%.2fms enc_avg=%.2fms\n",
                 (unsigned long long)frame_idx, p_cnt, (p_sum / (double)p_cnt) / 1024.0,
-                p_max / 1024.0, (p_sum * 8.0) / ((double)p_cnt / fps) / 1e6);
+                p_max / 1024.0, (p_sum * 8.0) / ((double)p_cnt / fps) / 1e6,
+                v4l2_dev && frame_idx ? dec_ms_sum / (double)frame_idx : 0.0,
+                frame_idx ? enc_ms_sum / (double)frame_idx : 0.0);
     }
+
+    if (vfd >= 0) {
+        enum v4l2_buf_type bt = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        (void)xioctl(vfd, VIDIOC_STREAMOFF, &bt);
+        for (int b = 0; b < n_vbufs; b++) {
+            if (vbufs[b].ptr && vbufs[b].ptr != MAP_FAILED) munmap(vbufs[b].ptr, vbufs[b].len);
+        }
+        close(vfd);
+    }
+    if (dec_frame) mpp_frame_deinit(&dec_frame);
+    if (dec_ctx) mpp_destroy(dec_ctx);
+    if (jpg_buf) mpp_buffer_put(jpg_buf);
 
     free(mux.tx_buf);
     free(au_buf);

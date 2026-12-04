@@ -11,6 +11,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="recorded"
 DURATION=30
 CODE_RATE="7/8"
+FPS=60
+BPS=1700000
+BPS_MAX=1900000
+TX_KBUFS=6
+TX_PIPE=65536
+EXPOSURE=80
+USE_LL=1
+USE_ZC=1
 CLIP_PATH="${SCRIPT_DIR}/samples/opi5_webcam_1080p30_5s_ref.ts"
 CLIP_DUR="5.009356"
 
@@ -19,6 +27,14 @@ while [[ $# -gt 0 ]]; do
         --mode)      MODE="$2"; shift 2 ;;
         --duration)  DURATION="$2"; shift 2 ;;
         --cr)        CODE_RATE="$2"; shift 2 ;;
+        --fps)       FPS="$2"; shift 2 ;;
+        --bps)       BPS="$2"; shift 2 ;;
+        --bps-max)   BPS_MAX="$2"; shift 2 ;;
+        --tx-k)      TX_KBUFS="$2"; shift 2 ;;
+        --tx-pipe)   TX_PIPE="$2"; shift 2 ;;
+        --exposure)  EXPOSURE="$2"; shift 2 ;;
+        --legacy-tx) USE_LL=0; USE_ZC=0; shift 1 ;;
+        --gst-pipe)  USE_ZC=0; shift 1 ;;
         --clip-dur)  CLIP_DUR="$2"; shift 2 ;;
         *) echo "[ERROR] Unknown arg: $1" >&2; exit 1 ;;
     esac
@@ -64,32 +80,68 @@ if [[ "${MODE}" == "recorded" ]]; then
         -m tx -u "${URI}" -b 16384 -k 10 -p 131072 || true
 elif [[ "${MODE}" == "live" ]]; then
     if [[ "${DURATION}" -gt 0 ]]; then
-        NUM_BUFS_ARG="num-buffers=$(( (DURATION + 2) * 30 ))"
+        NUM_BUFS_ARG="num-buffers=$(( (DURATION + 2) * FPS ))"
     else
         NUM_BUFS_ARG=""
     fi
-    # Step 2.2.6: Native RK3588 VEPU580 hardware Rolling Intra-Refresh (GDR)
-    # Eliminates periodic ~75 KB (186 ms) 1080p IDR spikes completely; every steady
-    # frame is ~7.4 KB (max ~10 KB = 25 ms < 33.3 ms wire time at CR 7/8)!
-    # fd=3 isolates raw NV12 from librga stdout version banners.
-    (gst-launch-1.0 -q \
-        v4l2src device=/dev/video0 ${NUM_BUFS_ARG} ! \
-        image/jpeg,width=1920,height=1080,framerate=30/1 ! \
-        mppjpegdec ! \
-        video/x-raw,format=NV12,width=1920,height=1080 ! \
-        fdsink fd=3 sync=false 3>&1 1>/dev/null 2>/dev/null) | \
-    taskset -c 4-7 "${SCRIPT_DIR}/opi5_mpp_ir_enc" \
-        --bps 1900000 --bps-max 2100000 --qp-min 26 --qp-max 48 \
-        --gop 35 --ir-rows 2 --hdr-interval 15 --roi-mode 0 2>/dev/null | \
-    taskset -c 4-7 python3 "${SCRIPT_DIR}/cbr_ts_pacer.py" \
-        --stdin \
-        --duration "${DURATION}" \
-        --max-buf-pkts 256 \
-        --pipe-bytes 8192 | \
-    taskset -c 4-7 "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx" \
-        -f 2 --cr "${CODE_RATE}" --rrc-rej 12 --agc --power -6 --s16 | \
-    taskset -c 4-7 "${SCRIPT_DIR}/pluto_fullduplex_io" \
-        -m tx -u "${URI}" -b 16384 -k 12 -p 131072 || true
+    if [[ "${EXPOSURE}" -gt 0 ]]; then
+        v4l2-ctl -d /dev/video0 -c exposure_auto=1 -c exposure_absolute="${EXPOSURE}" >/dev/null 2>&1 || true
+    else
+        v4l2-ctl -d /dev/video0 -c exposure_auto=3 >/dev/null 2>&1 || true
+    fi
+    HDR_INT=$(( FPS / 2 ))
+    if [[ "${HDR_INT}" -lt 10 ]]; then HDR_INT=10; fi
+    # Step 2.2.6 / 2.3.3: Direct zero-copy V4L2 -> RK3588 MPP MJPEG DEC -> VEPU580 GDR H.264 ENC
+    # + zero-buffer leandvbtx_ll (3 lean C binaries, zero GStreamer, zero Python, zero NV12 copy!).
+    if [[ "${USE_LL}" -eq 1 && "${USE_ZC}" -eq 1 && -x "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx_ll" ]]; then
+        MAX_FRMS_ARG=""
+        if [[ "${DURATION}" -gt 0 ]]; then
+            MAX_FRMS_ARG="--frames $(( (DURATION + 2) * FPS ))"
+        fi
+        taskset -c 5 "${SCRIPT_DIR}/opi5_mpp_ir_enc" \
+            --v4l2 /dev/video0 --v4l2-bufs 2 ${MAX_FRMS_ARG} \
+            --fps "${FPS}" --bps "${BPS}" --bps-max "${BPS_MAX}" --qp-min 26 --qp-max 48 \
+            --gop 35 --ir-rows 2 --hdr-interval "${HDR_INT}" --roi-mode 0 2>/dev/null | \
+        taskset -c 6 "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx_ll" \
+            -f 2 --cr "${CODE_RATE}" --rrc-rej 12 --power -6 --s16 \
+            --fill --duration "${DURATION}" | \
+        taskset -c 7 "${SCRIPT_DIR}/pluto_fullduplex_io" \
+            -m tx -u "${URI}" -b 16384 -k "${TX_KBUFS}" -p "${TX_PIPE}" || true
+    elif [[ "${USE_LL}" -eq 1 && -x "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx_ll" ]]; then
+        (taskset -c 4 gst-launch-1.0 -q \
+            v4l2src device=/dev/video0 ${NUM_BUFS_ARG} ! \
+            image/jpeg,width=1920,height=1080,framerate=${FPS}/1 ! \
+            mppjpegdec ! \
+            video/x-raw,format=NV12,width=1920,height=1080 ! \
+            fdsink fd=3 sync=false 3>&1 1>/dev/null 2>/dev/null) | \
+        taskset -c 5 "${SCRIPT_DIR}/opi5_mpp_ir_enc" \
+            --fps "${FPS}" --bps "${BPS}" --bps-max "${BPS_MAX}" --qp-min 26 --qp-max 48 \
+            --gop 35 --ir-rows 2 --hdr-interval "${HDR_INT}" --roi-mode 0 2>/dev/null | \
+        taskset -c 6 "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx_ll" \
+            -f 2 --cr "${CODE_RATE}" --rrc-rej 12 --power -6 --s16 \
+            --fill --duration "${DURATION}" | \
+        taskset -c 7 "${SCRIPT_DIR}/pluto_fullduplex_io" \
+            -m tx -u "${URI}" -b 16384 -k "${TX_KBUFS}" -p "${TX_PIPE}" || true
+    else
+        (gst-launch-1.0 -q \
+            v4l2src device=/dev/video0 ${NUM_BUFS_ARG} ! \
+            image/jpeg,width=1920,height=1080,framerate=${FPS}/1 ! \
+            mppjpegdec ! \
+            video/x-raw,format=NV12,width=1920,height=1080 ! \
+            fdsink fd=3 sync=false 3>&1 1>/dev/null 2>/dev/null) | \
+        taskset -c 4-7 "${SCRIPT_DIR}/opi5_mpp_ir_enc" \
+            --fps "${FPS}" --bps "${BPS}" --bps-max "${BPS_MAX}" --qp-min 26 --qp-max 48 \
+            --gop 35 --ir-rows 2 --hdr-interval "${HDR_INT}" --roi-mode 0 2>/dev/null | \
+        taskset -c 4-7 python3 "${SCRIPT_DIR}/cbr_ts_pacer.py" \
+            --stdin \
+            --duration "${DURATION}" \
+            --max-buf-pkts 256 \
+            --pipe-bytes 8192 | \
+        taskset -c 4-7 "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx" \
+            -f 2 --cr "${CODE_RATE}" --rrc-rej 12 --agc --power -6 --s16 | \
+        taskset -c 4-7 "${SCRIPT_DIR}/pluto_fullduplex_io" \
+            -m tx -u "${URI}" -b 16384 -k 12 -p 131072 || true
+    fi
 elif [[ "${MODE}" == "motion" ]]; then
     if [[ "${DURATION}" -gt 0 ]]; then
         NUM_BUFS_ARG="num-buffers=$(( (DURATION + 2) * 30 ))"

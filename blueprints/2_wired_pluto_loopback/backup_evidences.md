@@ -674,3 +674,148 @@ Final Summary:
 python3 sw/subprojects/2_wired_pluto_loopback/benchmark_phase_2_2.py --mode live --duration 30 --cr 7/8 \
   --json-out hw/subprojects/2_wired_pluto_loopback/phase_2_2_intra_refresh_benchmark.json
 ```
+
+
+---
+
+## <span style="color: #88C0D0;">**Phase 2.3: End-to-End Wired RF Optical Latency Benchmark, Budget Breakdown & Optimization**</span>
+
+### Step 2.3.1: Dual Optical Gray-Code Barcode + Stopwatch & Baseline Measurement (`1080p30`)
+- **Phase**: [phase_2_3.md — Step 2.3.1](phase_2_3.md#31-step-231-dual-optical-barcode--stopwatch-target--automated-100-frame-baseline-measurement)
+- **Completed**: 2026-12-03 21:11:00
+- **Status**: VERIFIED PASS
+
+#### 1. Verification Objective
+Eliminate cross-node NTP clock skew and `1/30 s` shutter-blur OCR errors by embedding a `16`-tile self-calibrating `12-bit` Gray-code `60 Hz` optical barcode directly beneath the human-readable `HH:MM:SS.mmm` stopwatch in `rx_phase_2_2_web_viewer.py` (`http://127.0.0.1:8080`, pushed automatically to the open MSI laptop Chrome tab via `boot_id` auto-reload), stamping exact host arrival time (`X-Arrival-Epoch-Ms`) inside `_on_new_sample()`, and measuring the baseline Phase 2.2 live `1920x1080 @ 30 fps` `915.0 MHz` dual-Pluto coaxial RF latency:
+
+$$
+L_i = t_{\text{arrival},i} - t_{\text{screen},i}
+$$
+
+#### 2. Quantitative Results & Logs
+- **Data File**: [`phase_2_3_baseline_latency.json`](../../hw/subprojects/2_wired_pluto_loopback/phase_2_3_baseline_latency.json)
+- **Baseline Configuration**: Phase 2.2 Step 2.2.6 live `1920x1080 @ 30.00 fps` (`gst-launch-1.0 v4l2src ! mppjpegdec ! fdsink | opi5_mpp_ir_enc | cbr_ts_pacer.py | leandvbtx | pluto_fullduplex_io -k 12 -p 131072` -> `915.0 MHz` coax, `4.00 MSps` / `2.00 MSym/s` DVB-S QPSK `CR 7/8` = `3.225 Mbps` net TS -> PC `pluto_fullduplex_io -b 16384 -k 8 | leandvb --buf-factor 2 | ts_udp_bridge | avdec_h264`).
+- **Valid Reads**: `85 / 260` (`32.7%` — expected at `1/30 s` auto-exposure spanning 2–3 `60 Hz` ticks; strict 1-bit Gray adjacency cleanly rejected `114` multi-bit and `61` non-adjacent transitions with `0` outliers).
+- **Baseline Distribution**: `Mean = 323.42 ms`, `Median (p50) = 325.06 ms`, `Std = 9.59 ms`, `Min = 298.88 ms`, `p10 = 309.45 ms`, `p90 = 333.71 ms`, `p95 = 335.49 ms`, `Max = 345.78 ms`.
+- **RF Link Health**: `MER = 22.6 dB`, `VBER = 0.000000`, `CFO = +1,237.0 Hz`, `lock_drops_during_test = 0`.
+- **Visual Cross-Check (`phase_2_3_baseline_sample.jpg`, `contrast = 215`)**: Printed LCD digits `21:11:00.088`, automated Gray-code decode `21:11:00.085` (`3 ms` delta), `t_arrival = 21:11:00.399`, `L = 314.3 ms`.
+
+#### 3. Visual & Timing Evidence
+![Phase 2.3 Baseline Annotated Optical Sample](../../hw/subprojects/2_wired_pluto_loopback/phase_2_3_baseline_sample.jpg)
+
+#### 4. Reproducibility Command
+```bash
+python3 sw/subprojects/2_wired_pluto_loopback/measure_phase_2_3_latency.py \
+  --samples 100 --max-attempts 260 --tag baseline
+```
+
+---
+
+### Step 2.3.2: Stage-by-Stage Millisecond Latency Budget Decomposition & Controls
+- **Phase**: [phase_2_3.md — Step 2.3.2](phase_2_3.md#32-step-232-stage-by-stage-millisecond-latency-budget-decomposition)
+- **Completed**: 2026-12-03 21:27:23
+- **Status**: VERIFIED PASS
+
+#### 1. Verification Objective
+Identify and empirically isolate every millisecond of the `323.42 ms` baseline latency across browser display scanout, webcam ingestion, NV12 IPC copy, H.264 encode/decode, `cbr_ts_pacer.py`, `leandvbtx` internal `pipebuf`s, DVB-S `I=12` RS interleaver, frame serialization, PlutoSDR USB 2.0 DMA rings, and `leandvb` RX buffering.
+
+#### 2. Quantitative Results & Logs
+- **Biggest Hidden Culprit Found (`leandvbtx.cc`)**: Under AD9363 DAC backpressure at `2.00 MSym/s`, upstream `leandvbtx` allocated `BUF_PACKETS = 24` and two `BUF_SYMBOLS = 78,336` `pipebuf`s (`156,672` symbols total), which sat **100% FULL** and injected **`127.3 ms`** of pure hidden FIFO delay (`cbr_ts_pacer.py`'s `8,192 B` backpressured stdout pipe added another **`20.3 ms`** -> **`147.6 ms`** combined!).
+- **Direct Component Micro-Benchmarks**:
+  - `gst-launch-1.0 fdsink -> pipe -> read(3,133,440 B)` NV12 IPC copy at `1080p60` (`90` frames): **`mean = 11.63 ms`**, `p50 = 9.41 ms`, `max = 35.90 ms` (`50%` of 1 core, `376 MB/s` redundant DDR traffic).
+  - Direct zero-copy C `opi5_mpp_ir_enc --v4l2 /dev/video0 --v4l2-bufs 2` (`120` `1080p60` frames): **`dec_avg = 3.20 ms`** (hardware MJPEG -> native `1920x1088` NV12 DRM buffer) + **`enc_avg = 5.01 ms`** (`VEPU580` GDR) = **`8.21 ms` total** (`0` bytes NV12 copied, `5.5–5.9%` CPU!).
+  - PC host GStreamer H.264 decode micro-benchmark (`35` `1080p` Annex-B AUs, zero B-frames):
+    - `h264parse + avdec_h264 (slice, 1t) + videoconvert (2t)`: `held = 0`, `mean = 4.40 ms` (`I420` decode alone = `1.91 ms`).
+    - `h264parse + avdec_h264 (slice, 4t) + videoconvert (4t)`: **`held = 0`, `mean = 3.16 ms`** (`min 2.32`, `max 3.90 ms`).
+    - `h264parse + nvh264dec + videoconvert (4t)`: `held = 2` frames (`+33.3 ms` reorder buffer — rejected!).
+  - **Same-Browser No-SDR Control (`1080p60`, `8 ms` shutter, OPi5 -> PC Wi-Fi `ping rtt avg = 5.038 ms` -> `2.52 ms` one-way)**:
+    - `CTRL_ZEROCOPY_RTP_1080p60` (`v4l2src ! mppjpegdec ! mpph264enc ! RTP/UDP`): `n = 30`, `mean = 97.69 ms`, **`p50 = 89.86 ms`**, `min = 83.86 ms` -> **`87.4 ms` net optical base** (`+28.8 ms` Chrome `requestAnimationFrame` triple-buffered Wayland swap-chain overhead above Stage 1's `58.6 ms` direct `cv2.imshow` `screen_timer.py`!).
+    - `CTRL_PIPE_IR_ENC_1080p60` (`fdsink` NV12 pipe + `opi5_mpp_ir_enc` + `tsdemux`): `n = 30`, `mean = 124.36 ms`, `p50 = 122.51 ms` (`+32.7 ms` vs zero-copy RTP due to NV12 pipe + `tsdemux`).
+  - **PlutoSDR USB 2.0 DMA Hardware Ceiling Sweep**:
+    - OPi5 TX (`usb:1.3.5`, `ehci-platform`): `b=8192` capped at `3.62 MSps` (`iiiod` URB rate limit); `b=16384` sustained `4.011–4.019 MSps` @ `4.00 MSps`, **`4.505 MSps`** @ `4.50 MSps`, capped at `4.87–4.91 MSps` (`19.5 MB/s`) at `5.0–6.0 MSps`.
+    - PC RX (`usb:1.2.5`, USB 3.0 `xhci`): sustained `3.994 MSps` @ `b=8192, k=4` and **`4.494 MSps`** @ `b=8192, k=12`.
+    - USB Bus Isolation (`lsusb -t` on OPi5): Webcam = `Bus 07 xhci`, Pluto #1 = `Bus 01 ehci`, Wi-Fi = `Bus 02 ehci` (zero shared bus contention).
+
+| Latency Stage | Baseline `1080p30` (`ms`) | Certified `0`-Drop `1080p60` `k=6` (`ms`) | Reduction (`ms`) |
+| :--- | :---: | :---: | :---: |
+| Webcam + MPP Encode + Host Decode + LCD Scanout | `78.0` | `58.6` | `-19.4` |
+| Chrome `rAF` / Wayland Swap Chain (vs Stage 1 `cv2.imshow`) | `28.8` | `28.8` | `0.0` *(test target)* |
+| `cbr_ts_pacer.py` Pipe (`8,192 B`) / NV12 Pipe Copy | `20.3` | `0.0` | `-20.3` |
+| `leandvbtx` Internal Backpressured `pipebuf`s | `127.3` | `8.2` | `-119.1` |
+| DVB-S `I=12` RS Interleaver (TX+RX) + Frame Wire Serialization | `29.0` | `14.3` | `-14.7` |
+| Pluto #1 TX + Pluto #2 RX USB 2.0 IIO DMA + IQ Pipe (effective) | `40.0` | `28.6` | `-11.4` |
+| **Total Raw Optical Latency (Measured Mean)** | **`323.4 ms`** | **`138.5 ms`** | **`-184.9 ms (-57.2%)`** |
+
+#### 3. Visual & Timing Evidence
+See two-panel stacked breakdown in Step 2.3.3 (`phase_2_3_latency_comparison.png`).
+
+#### 4. Reproducibility Command
+```bash
+# Re-verify OPi5 zero-copy V4L2 -> MPP MJPEG -> VEPU580 GDR timing (120 frames @ 60 fps):
+./opi5_mpp_ir_enc --v4l2 /dev/video0 --v4l2-bufs 2 --fps 60 --bps 1700000 --bps-max 1900000 \
+  --gop 35 --ir-rows 2 --hdr-interval 30 --frames 120 --stats > /dev/null
+```
+
+---
+
+### Step 2.3.3: Low-Latency Optimization Sweep, `60 s` Endurance & Final `100`-Frame Certification
+- **Phase**: [phase_2_3.md — Step 2.3.3](phase_2_3.md#33-step-233-low-latency-buffer--link-optimization-sweep-100-frame-final-verification)
+- **Completed**: 2026-12-03 21:40:06
+- **Status**: **VERIFIED STABILITY PASS / `< 80 ms` LATENCY GATE NOT MET (`138.54 ms` raw, `110.0 ms` direct-display equiv.)**
+
+#### 1. Verification Objective
+Implement zero-buffer `leandvbtx_ll` (`sw/subprojects/2_wired_pluto_loopback/leandvbtx_ll.patch.py`, inline `O_NONBLOCK` `xorshift32`-whitened `PID 0x1FFF` `--fill` removing Python `cbr_ts_pacer.py`), direct zero-copy `V4L2 (2 bufs) -> MPP MJPEG DEC -> VEPU580 H.264 GDR` (`opi5_mpp_ir_enc --v4l2 /dev/video0`, removing GStreamer and the `11.63 ms` NV12 pipe copy), dedicated RK3588 Cortex-A76 core pinning (`5/6/7`), and `4`-thread slice `avdec_h264` + `rx_k=12` zero-latency-cost reserve ring. Sweep TX/RX ring depths and sample rates, then certify the fastest configuration achieving **`0` lock drops and `VBER = 0.000000`** across a continuous `60 s` live `1080p60` RF run plus `100`-frame optical measurement.
+
+#### 2. Quantitative Results & Logs
+- **Note on `leandvb --buf-factor 1`**: Although offline file tests reached `24.34 MSps`, live streaming with `16,384`-sample pipe reads caused `leandvb --buf-factor 1` to exit cleanly (`rc = 0`) after `0.014 s` due to `leansdr` scheduler starvation when unlocked; `--buf-factor 2` (`BUF_BASEBAND = 8,192`) was kept for `100%` lock reliability.
+- **Complete Controlled Optimization Sweep Matrix (All Native `1920x1080`, Live `915.0 MHz` Dual-Pluto Coax, `CR 7/8`)**:
+
+| Run / JSON Tag | FPS / Shutter | Pipeline | Sample Rate / TX Ring / RX Block | Valid / Attempts | Raw Mean (`ms`) | Clean Mean / `p50` (`ms`) | Clean `Min` / `p95` / `Max` (`ms`) | `MER` (`dB`) | `VBER` | Drops / Outliers |
+| :--- | :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **A: `baseline`** | `30` / auto | GSt pipe + `cbr_ts_pacer` + `leandvbtx` | `4.00M` / `k=12, p=128K` / `b=16K, k=8` | `85/260` (`32.7%`) | `323.42` | `323.42` / `325.06` | `298.88` / `335.49` / `345.78` | `22.6` | `0.0` | `0` / `0` |
+| **B: `opt_1080p30_ll`** | `30` / auto | GSt pipe + `leandvbtx_ll` (no pacer) | `4.00M` / `k=4, p=16K` / `b=16K, k=3` | `100/247` (`40.5%`) | `166.63` | `166.63` / `164.25` | `149.29` / `184.49` / `190.99` | `22.7` | `0.0` | `0` / `0` |
+| **C: `opt_1080p60_ll`** | `60` / `8 ms` | GSt pipe + `leandvbtx_ll` (`4/5/6/7`) | `4.00M` / `k=4, p=16K` / `b=16K, k=3` | `100/100` (`100%`) | `138.19` | `135.53` / `136.00` | `120.37` / `143.68` / `173.51` | `21.4` | `0.0` | `0` / `1` *(401.6 ms)* |
+| **D: `opt_1080p60_zc_4m`** | `60` / `8 ms` | **Zero-copy V4L2+MPP** + `leandvbtx_ll` | `4.00M` / `k=4, p=16K` / `b=8K, k=4` | `100/100` (`100%`) | `144.20` | `123.16` / `121.14` | `113.10` / `132.02` / `139.26` | `22.9` | `0.0` | `0` / `2` *(1239 ms)* |
+| **E: `opt_1080p60_zc_4p5m`** | `60` / `8 ms` | **Zero-copy V4L2+MPP** + `leandvbtx_ll` | `4.50M` / `k=4, p=32K` / `b=8K, k=12` | `100/100` (`100%`) | `126.75` | `124.39` / `125.14` | `109.08` / `132.80` / `170.38` | `22.6` | `0.0` | `0` / `1` *(361.1 ms; drops 2/20s)* |
+| **F: `opt_1080p60_zc_4m_k5`** | `60` / `8 ms` | **Zero-copy V4L2+MPP** + `leandvbtx_ll` | `4.00M` / `k=5, p=16K` / `b=8K, k=12` | `100/119` (`84.0%`) | `135.67` | `128.28` / `127.10` | `120.25` / `137.74` / `157.62` | `22.8` | `0.0` | `1` / `2` *(1 drop in 60s)* |
+| **G: `optimized` (WINNER)** | **`60` / `8 ms`** | **Zero-copy V4L2+MPP + `leandvbtx_ll`** | **`4.00M` / `k=6, p=64K` / `b=16K, k=12`** | **`100/100` (`100%`)** | **`138.54`** | **`138.54` / `138.83`** | **`122.75` / `154.18` / `184.16`** | **`22.7`** | **`0.0`** | **`0` / `0` (`60s` clean!)** |
+
+- **60-Second Certified Endurance Log ([`phase_2_3_endurance_60s.json`](../../hw/subprojects/2_wired_pluto_loopback/phase_2_3_endurance_60s.json))**:
+```text
+=== 60s ENDURANCE START (tx_k=6, tx_pipe=65536, rx_b=16384, rx_k=12, wifi_tx_bytes=207570330) ===
+  t=  0.0s | frames= 298 | fps=59.99 | dt=16.68±4.14ms (p95=21.17, max=34.18) | lock=1 drops=0 MER=23.0dB VBER=0.0
+  t= 10.0s | frames= 897 | fps=60.33 | dt=16.67±3.86ms (p95=22.10, max=33.72) | lock=1 drops=0 MER=21.3dB VBER=0.0
+  t= 20.0s | frames=1498 | fps=60.13 | dt=16.66±4.34ms (p95=24.16, max=37.35) | lock=1 drops=0 MER=21.8dB VBER=0.0
+  t= 30.0s | frames=2098 | fps=59.99 | dt=16.67±3.15ms (p95=20.89, max=35.58) | lock=1 drops=0 MER=22.6dB VBER=0.0
+  t= 40.0s | frames=2698 | fps=59.91 | dt=16.67±2.79ms (p95=20.68, max=25.49) | lock=1 drops=0 MER=22.9dB VBER=0.0
+  t= 50.0s | frames=3298 | fps=60.12 | dt=16.66±4.13ms (p95=23.92, max=36.70) | lock=1 drops=0 MER=22.7dB VBER=0.0
+  t= 60.0s | frames=3898 | fps=60.14 | dt=16.66±3.99ms (p95=23.87, max=32.70) | lock=1 drops=0 MER=22.7dB VBER=0.0
+=== 60s SUMMARY: frames=3600 (59.98 fps), drops_delta=0 (total=0), mean_MER=22.43 dB (min=21.3, max=23.0), max_VBER=0.0, mean_std_dt=3.71 ms, mean_p95_dt=22.6 ms, worst_max_dt=37.35 ms, wifi_tx=3.05 kbps ===
+RK3588: 44.4 C | load 0.97 | opi5_mpp_ir_enc: 5.9% CPU (core 5) | leandvbtx_ll: 32.8% CPU (core 6) | pluto_fullduplex_io: 11.5% CPU (core 7)
+```
+- **Visual Cross-Check (`phase_2_3_optimized_sample.jpg`, `contrast = 255`, `ambig = 0`)**: Printed LCD digits `21:40:00.025`, automated Gray-code decode **`21:40:00.025` (`0.0 ms` exact match!)**, `t_arrival = 21:40:00.167`, `L = 142.2 ms`.
+- **Exact Dual-Pluto SDR RF Latency Adder**:
+
+$$
+\Delta_{\text{SDR}} = L_{\text{p50,RF}} - L_{\text{p50,ChromeCtrl}} = 138.83\text{ ms} - 87.4\text{ ms} = +51.4\text{ ms}
+$$
+
+- **Honest Stage 2 Gate Verdict (`< 80 ms`)**: **NOT MET** (`138.54 ms` certified `0`-drop raw optical mean = `+58.54 ms` above `80 ms`; `110.0 ms` equivalent on Stage 1's direct `cv2.imshow` target without Chrome's `28.8 ms` swap chain = `+30.0 ms` above `80 ms`). Note `leandvbtx_ll` offline TX throughput benchmarked at `29.08 MSps` (`7.3x` RT on RK3588).
+
+#### 3. Visual & Timing Evidence
+- Annotated certified `0`-drop `1080p60` optical sample (`0.0 ms` Gray-code vs LCD digit delta, `contrast = 255`):
+  ![Phase 2.3 Optimized Annotated Optical Sample](../../hw/subprojects/2_wired_pluto_loopback/phase_2_3_optimized_sample.jpg)
+- Two-panel optical latency histogram & stacked millisecond budget breakdown:
+  ![Phase 2.3 Latency Comparison & Budget Breakdown](../../hw/subprojects/2_wired_pluto_loopback/phase_2_3_latency_comparison.png)
+
+#### 4. Reproducibility Command
+```bash
+# On Orange Pi 5 (zero-copy 1080p60 GDR + leandvbtx_ll, default tx_k=6 tx_pipe=65536):
+./run_phase_2_2_tx_opi5.sh --mode live --cr 7/8 --fps 60 --bps 1700000 --bps-max 1900000 \
+  --tx-k 6 --tx-pipe 65536 --exposure 80 --duration 0
+
+# On Linux PC host:
+curl -sf -X POST "http://127.0.0.1:8080/api/start_rx?mode=live&cr=7/8&fs=4000000&sr=2000000&rx_b=16384&rx_k=12&rx_pipe=131072&bf=2"
+python3 sw/subprojects/2_wired_pluto_loopback/measure_phase_2_3_latency.py \
+  --samples 100 --max-attempts 250 --tag optimized
+```

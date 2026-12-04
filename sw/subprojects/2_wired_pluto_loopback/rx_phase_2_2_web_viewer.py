@@ -55,22 +55,24 @@ HTML_PAGE = """<!DOCTYPE html>
   .stage img { width:100%; max-height:75vh; object-fit:contain; display:block; margin:0 auto; }
   #timerOverlay {
     display:none; position:fixed; inset:0; background:#000000; z-index:9999;
-    flex-direction:column; justify-content:space-between; align-items:center; padding:3vh 2vw 8vh 2vw; box-sizing:border-box;
+    flex-direction:column; justify-content:space-between; align-items:center; padding:2vh 2vw 4.5vh 2vw; box-sizing:border-box;
   }
-  #motionCanvas { width:92vw; height:48vh; display:block; background:#000000; border:1px solid #2E3440; border-radius:10px; }
+  #motionCanvas { width:92vw; height:43vh; display:block; background:#000000; border:1px solid #2E3440; border-radius:10px; }
   #clockText {
     color:#FFFFFF; font-family:"DejaVu Sans Mono",monospace; font-weight:700;
-    font-size:9.0vw; letter-spacing:0; line-height:1.05; user-select:none;
+    font-size:8.6vw; letter-spacing:0; line-height:1.02; user-select:none;
   }
-  #clockSub { color:#88C0D0; font-family:monospace; font-size:1.15rem; margin-top:6px; }
+  #grayBar { width:84vw; height:8.5vh; display:block; margin:10px auto 0 auto; background:#000000; border:2px solid #2E3440; }
+  #clockSub { color:#88C0D0; font-family:monospace; font-size:1.05rem; margin-top:6px; }
 </style>
 </head>
 <body>
 <div id="timerOverlay">
-  <canvas id="motionCanvas" width="1280" height="420"></canvas>
-  <div style="text-align:center;">
+  <canvas id="motionCanvas" width="1280" height="400"></canvas>
+  <div style="text-align:center; width:100%;">
     <div id="clockText">00:00:00.000</div>
-    <div id="clockSub">Gentoo LLWVS — 60 Hz Motion Ball & Host Wall-Clock Optical Reference</div>
+    <canvas id="grayBar" width="1280" height="80"></canvas>
+    <div id="clockSub">Gentoo LLWVS — 60 Hz Motion Ball, Optical Stopwatch &amp; 12-Bit Gray Barcode</div>
   </div>
 </div>
 <div class="wrap" id="mainWrap">
@@ -150,12 +152,37 @@ function drawMotion(canvas, tSec) {
 let seenBootId = null;
 let currentScene = 'video';
 
+function drawGrayBar(canvas, nowMs) {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const nTiles = 16;
+  const tw = W / nTiles;
+  // 60 Hz tick index modulo 4096 (68.27 s wrap); Gray code ensures adjacent ticks differ by 1 bit!
+  const tick = Math.floor(nowMs / (1000.0 / 60.0)) & 0x0FFF;
+  const gray = tick ^ (tick >> 1);
+  // Tile 0: Pure Green left fiducial
+  ctx.fillStyle = '#00FF00'; ctx.fillRect(0, 0, tw, H);
+  // Tile 1: White ref, Tile 2: Black ref
+  ctx.fillStyle = '#FFFFFF'; ctx.fillRect(tw, 0, tw, H);
+  ctx.fillStyle = '#000000'; ctx.fillRect(tw * 2, 0, tw, H);
+  // Tiles 3..14: 12-bit Gray code MSB (bit 11) -> LSB (bit 0)
+  for (let i = 0; i < 12; i++) {
+    const bit = (gray >> (11 - i)) & 1;
+    ctx.fillStyle = bit ? '#FFFFFF' : '#000000';
+    ctx.fillRect(tw * (3 + i), 0, tw, H);
+  }
+  // Tile 15: Pure Magenta right fiducial
+  ctx.fillStyle = '#FF00FF'; ctx.fillRect(tw * 15, 0, tw, H);
+}
+
 function tickTimer() {
   if (currentScene === 'motion_timer' || currentScene === 'timer_only') {
     const nowMs = Date.now() + serverOffsetMs;
     const dt = new Date(nowMs);
     document.getElementById('clockText').textContent =
       pad2(dt.getHours()) + ':' + pad2(dt.getMinutes()) + ':' + pad2(dt.getSeconds()) + '.' + pad3(dt.getMilliseconds());
+    drawGrayBar(document.getElementById('grayBar'), nowMs);
     const mc = document.getElementById('motionCanvas');
     if (currentScene === 'motion_timer') {
       mc.style.display = 'block';
@@ -364,6 +391,7 @@ class DualPlutoReceiver:
 
         self.latest_bgr = None
         self.latest_wall_dt = None
+        self.latest_epoch_ms = 0.0
         self.latest_preview_jpg = self._make_placeholder_jpeg(960, 540)
         self.decoded_frames = 0
         self.decoded_width = 0
@@ -417,9 +445,9 @@ class DualPlutoReceiver:
             "appsrc name=src is-live=true format=time do-timestamp=true "
             "caps=video/x-h264,stream-format=byte-stream,alignment=au ! "
             "h264parse ! "
-            "avdec_h264 thread-type=slice max-threads=1 output-corrupt=true "
+            "avdec_h264 thread-type=slice max-threads=4 output-corrupt=true "
             "discard-corrupted-frames=false lowres=0 skip-frame=0 ! "
-            "videoconvert n-threads=2 ! video/x-raw,format=BGR ! "
+            "videoconvert n-threads=4 ! video/x-raw,format=BGR ! "
             "appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false"
         )
         self.pipeline = Gst.parse_launch(pipe_str)
@@ -474,7 +502,9 @@ class DualPlutoReceiver:
             if src is not None:
                 src.emit("push-buffer", Gst.Buffer.new_wrapped(data))
 
-    def start_rx(self, mode: str = "live", code_rate: str = "7/8"):
+    def start_rx(self, mode: str = "live", code_rate: str = "7/8",
+                 rx_kbufs: int = 12, rx_pipe: int = 131072, buf_factor: int = 2,
+                 fs_hz: int = 4000000, sr_hz: int = 2000000, rx_bsamp: int = 16384):
         self.stop_rx()
         pc_uri = discover_pc_pluto_uri()
 
@@ -512,15 +542,15 @@ class DualPlutoReceiver:
 
         threading.Thread(target=self._au_reader, args=(au_sock,), daemon=True).start()
 
-        # Fix 4: 16384-sample (4.10 ms) IIO blocks + --buf-factor 2
+        # Phase 2.3 ultra-low-latency RX: 8192-sample (2.05 ms) default blocks on USB3 xHCI, bf=2
         pluto_cmd = [
             "/tmp/pluto_fullduplex_io",
-            "-m", "rx", "-u", pc_uri, "-b", "16384", "-k", "8", "-p", "131072",
+            "-m", "rx", "-u", pc_uri, "-b", str(rx_bsamp), "-k", str(rx_kbufs), "-p", str(rx_pipe),
         ]
         leandvb_cmd = [
             "/tmp/leandvb",
-            "--s16", "-f", "4000000", "--sr", "2000000", "--cr", code_rate,
-            "--anf", "0", "--sampler", "rrc", "--rrc-rej", "15", "--buf-factor", "2",
+            "--s16", "-f", str(fs_hz), "--sr", str(sr_hz), "--cr", code_rate,
+            "--anf", "0", "--sampler", "rrc", "--rrc-rej", "15", "--buf-factor", str(buf_factor),
             "--fd-info", "2",
         ]
         bridge_cmd = ["/tmp/ts_udp_bridge", self.au_sock_path]
@@ -588,7 +618,8 @@ class DualPlutoReceiver:
         sample = sink.emit("pull-sample")
         if sample is None:
             return Gst.FlowReturn.OK
-        wall_dt = datetime.datetime.now()
+        epoch_ms = time.time() * 1000.0
+        wall_dt = datetime.datetime.fromtimestamp(epoch_ms / 1000.0)
         now = time.monotonic()
 
         buf = sample.get_buffer()
@@ -618,6 +649,7 @@ class DualPlutoReceiver:
                     self.dt_history_ms.append(dt_ms)
             self.latest_bgr = arr
             self.latest_wall_dt = wall_dt
+            self.latest_epoch_ms = epoch_ms
             self.latest_preview_jpg = jpg_bytes
             self.decoded_width = w
             self.decoded_height = h
@@ -739,13 +771,16 @@ def make_handler(state: DualPlutoReceiver):
                         return
                     bgr = state.latest_bgr.copy()
                     ts_str = state.latest_wall_dt.strftime("%H:%M:%S.%f")[:-3]
+                    ep_ms = state.latest_epoch_ms
                     f_idx = state.decoded_frames
                 ok, png_or_jpg = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
                 body = png_or_jpg.tobytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Frame-Index", str(f_idx))
                 self.send_header("X-Arrival-Time", ts_str)
+                self.send_header("X-Arrival-Epoch-Ms", f"{ep_ms:.3f}")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -839,8 +874,15 @@ def make_handler(state: DualPlutoReceiver):
                 qs = parse_qs(parsed.query)
                 mode = qs.get("mode", ["live"])[0]
                 cr = qs.get("cr", ["7/8"])[0]
+                rx_k = int(qs.get("rx_k", ["12"])[0])
+                rx_b = int(qs.get("rx_b", ["16384"])[0])
+                rx_pipe = int(qs.get("rx_pipe", ["131072"])[0])
+                bf = int(qs.get("bf", ["2"])[0])
+                fs_hz = int(qs.get("fs", ["4000000"])[0])
+                sr_hz = int(qs.get("sr", ["2000000"])[0])
                 try:
-                    uri = state.start_rx(mode=mode, code_rate=cr)
+                    uri = state.start_rx(mode=mode, code_rate=cr, rx_kbufs=rx_k, rx_pipe=rx_pipe,
+                                         buf_factor=bf, fs_hz=fs_hz, sr_hz=sr_hz, rx_bsamp=rx_b)
                     body = json.dumps({"ok": True, "pc_rx_uri": uri}).encode("utf-8")
                     self.send_response(200)
                 except Exception as exc:

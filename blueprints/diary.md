@@ -203,3 +203,35 @@ After adding `boot_id` automatic browser reload and `/api/scene` remote screen c
 
 ### 5. Daily Verdict & Key Metrics
 - **Step 2.2.6 Verdict**: **VERIFIED PASS** (`30.0 s` live `1920x1080 @ 30.01 fps` `CR 7/8` RF run: `872` frames, `0` lock drops, `Mean MER = 22.38 dB`, `VBER = 0.000000`, `mean_dt = 33.34 ms`, **`std_dt = 7.16 ms` [-70%]**, **`p95_dt = 44.99 ms`**, **`max_dt = 55.07 ms` [-71% vs `189.7 ms`!]**, `min_dt = 15.61 ms`, OPi5 Wi-Fi TX = `2.27 kbps`, RK3588 `load 0.76` @ `43.5 C`).
+
+
+---
+
+## Day 7 (Addendum) — 2026-12-03: Phase 2.3 Optical Latency — Slashing 323 ms to 138.5 ms Zero-Drop `1080p60` (and Hitting the USB-IIO / DVB-S Physics Floor)
+
+### 1. The Goal & Hypothesis
+With Phase 2.2 pushed (`6ad8266`) and DVS confirming the live `1080p30` hardware Rolling Intra-Refresh feed was smooth, DVS gave the green light for Phase 2.3: measure the true single-clock optical latency over the `915.0 MHz` dual-Pluto coax link, optimize as low as possible while keeping native **`1920x1080`**, and deliver an honest pass/fail verdict on Stage 2's **`< 80 ms`** target. Our hypothesis going in was that the `~308–321 ms` initial peek was inflated by excessive Pluto DMA buffers (`12 x 16,384` TX, `8 x 16,384` RX) and pacer pipes.
+
+### 2. Actions & Technical Decisions
+- Added a `16`-tile self-calibrating `12-bit` `60 Hz` Gray-code optical barcode directly below `HH:MM:SS.mmm` in [`rx_phase_2_2_web_viewer.py`](../sw/subprojects/2_wired_pluto_loopback/rx_phase_2_2_web_viewer.py) (pushed via `boot_id` auto-reload with zero manual laptop touches) and built [`measure_phase_2_3_latency.py`](../sw/subprojects/2_wired_pluto_loopback/measure_phase_2_3_latency.py) with fractional 1-bit shutter interpolation and strict adjacency checks.
+- Created [`leandvbtx_ll.patch.py`](../sw/subprojects/2_wired_pluto_loopback/leandvbtx_ll.patch.py) compiling `leandvbtx_ll` (`29.08 MSps` on Cortex-A76), clamping upstream's oversized `pipebuf`s from **`127.3 ms` down to `~8–10 ms`**, skipping the identity `decimator`, and embedding an `O_NONBLOCK` `xorshift32`-whitened `PID 0x1FFF` `--fill` reader — completely deleting Python `cbr_ts_pacer.py` and its `20.3 ms` pipe!
+- Added direct **`--v4l2 /dev/video0 --v4l2-bufs 2`** zero-copy hardware MJPEG decode (`MPP_VIDEO_CodingMJPEG` `dec_advanced` straight into the encoder's native `1920x1088` NV12 DRM buffer!) inside [`opi5_mpp_ir_enc.c`](../sw/subprojects/2_wired_pluto_loopback/opi5_mpp_ir_enc.c) — compiling with **zero `-Wall -Wextra` warnings on the first try** (`dec_avg = 3.20 ms`, `enc_avg = 5.01 ms`, `5.9%` CPU), completely deleting `gst-launch-1.0` and the `11.63 ms` (`376 MB/s` DDR) NV12 pipe copy!
+- Swept `tx_k = 3..6`, `tx_pipe = 16K..64K`, `rx_b = 8K..16K`, `rx_k = 3..12` (key insight: extra empty RX buffers cost **`0.00 ms`** because `leandvb` drains at `6x` real-time!), `4.00` vs `4.50 MSps`, and ran a `60-second` endurance + `100`-frame certification alongside a same-browser no-SDR zero-copy RTP control.
+
+### 3. Failures, Anomalies & Rabbit Holes
+- **Webcam green fiducial color balance**: Cool white balance rendered `#00FF00` as `BGR = [213, 240, 6]`; switching detection to `(G - R) * (G > 140)` and locking Magenta search to the `yL` row cleared palmrest sticker interference (`contrast = 215–255`).
+- **`leandvb --buf-factor 1` live deadlock**: Passed offline file benchmarks at `24.34 MSps`, yet exited silently (`rc = 0`) after `0.014 s` on live `16,384`-sample pipe reads when unlocked — reverted to `--buf-factor 2`.
+- **`nvh264dec` 2-frame reorder trap**: Micro-benchmarking PC decoders showed `nvh264dec` held `2` frames (`+33.3 ms`!), whereas `avdec_h264 thread-type=slice max-threads=4` held `0` frames in `3.16 ms`.
+- **Tight TX rings (`tx_k = 3, 4, 5` and `4.50 MSps`)**: Reached `123.16 ms` (`tx_k=4`, `113.1 ms` min) and `121.79 ms` (`4.50 MSps`, `107.8 ms` min), but exhibited `1–2` hidden relock drops under `60 s` / SSH Wi-Fi IRQ / polling load because OPi5 Pluto #1 sits on USB 2.0 EHCI (`4.87 MSps` ceiling, `b=8192` capped at `3.62 MSps`) and `tx_pipe=16K` forced 4 pipe waits per `64 KB` IIO push.
+
+### 4. Root Causes & Breakthrough Moments
+- Auditing `leandvbtx.cc` exposed **`127.3 ms`** of backpressured internal `pipebuf` delay (`2 x 78,336` symbols!), immediately dropping `1080p30` from **`323.42 ms -> 166.63 ms` (`-156.79 ms`)** in one surgical change.
+- Timing the `3.13 MB` NV12 pipe exposed **`11.63 ms` mean (`35.9 ms` max)** per frame; going zero-copy inside `opi5_mpp_ir_enc` collapsed OPi5 TX to **3 lean C binaries** (`opi5_mpp_ir_enc | leandvbtx_ll | pluto_fullduplex_io` on dedicated Cortex-A76 cores `5/6/7`, zero GStreamer, zero Python).
+- Running a 4-second same-browser zero-copy RTP control (**`89.86 ms` p50, `87.4 ms` net of `2.5 ms` Wi-Fi**) revealed **`+28.8 ms`** of Chrome `requestAnimationFrame` Wayland swap-chain latency above Stage 1's direct `cv2.imshow` window (`58.6 ms`), isolating our exact certified `0`-drop Dual-Pluto `915 MHz` RF latency adder as **`+51.4 ms`** (`138.83 - 87.4 ms`).
+- Moving to `tx_k=6` + `tx_pipe=65536` (`1` atomic `64 KB` DMA block) + `rx_b=16384, rx_k=12` achieved **flawless `3,600 / 3,600` frames (`60 s`, `59.98 fps`, `0` drops, `VBER = 0.0`, `std_dt = 3.71 ms`, `worst max_dt = 37.35 ms`)** and **`100 / 100` valid reads with `0` outliers** (annotated frame matched `21:40:00.025` to **`0.0 ms`**!).
+
+### 5. Daily Verdict & Key Metrics
+- **Baseline (`1080p30`, Phase 2.2)**: **`323.42 ms` mean** (`325.06 ms` p50, `85/260` valid).
+- **Min-Buffer `1080p60` (`tx_k=4`, clean)**: **`123.16 ms` mean** (`121.14 ms` p50, `113.10 ms` min — rare relock drop).
+- **Certified `0`-Drop Winner (`1080p60`, `tx_k=6, p=64K, rx_b=16K, rx_k=12`)**: **`138.54 ms` raw optical mean** (**`-184.88 ms` / `-57.2%` vs baseline!**), `138.83 ms` p50, `122.75 ms` min, `154.18 ms` p95, `100/100` valid (`0` outliers), **`3,600/3,600` frames in `60 s`**, **`0` drops**, **`VBER = 0.000000`**, `Mean MER = 22.43 dB`, `OPi5 Wi-Fi = 3.05 kbps`, `RK3588 = 44.4 C`.
+- **Stage 2 `< 80 ms` Gate Verdict**: **HONESTLY NOT MET** (`+58.54 ms` raw optical gap; `110.0 ms` direct-display equivalent without Chrome's `28.8 ms` swap chain = `+30.0 ms` physical gap). Crossing `< 80 ms` at `1080p60` requires Stage 5 Zynq FPGA modulator offload (`-26.6 ms` USB 2.0 IIO ring), removing DVB-S `I=12` RS interleaving (`-10.2 ms`), and MIPI-CSI capture (`-15 ms`).

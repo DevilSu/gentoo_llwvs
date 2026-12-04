@@ -12,7 +12,7 @@
 | <span style="color: #EBCB8B;">**Transport Link**</span> | In-Memory UNIX Pipe (Phase 2.0) / Coaxial SMA Cable with Software TX Attenuation `-40 to -60 dB` or 30–40 dB inline attenuators (Phase 2.1+) |
 | <span style="color: #EBCB8B;">**Carrier Frequency**</span> | Baseband IQ (Phase 2.0) / 915 MHz or 2.4 GHz ISM Bands (Phase 2.1+) |
 | <span style="color: #EBCB8B;">**Modulation / PHY**</span> | DVB-S2 QPSK with Short-Frame LDPC/BCH FEC (16,200 bits) |
-| <span style="color: #EBCB8B;">**Status**</span> | <span style="color: #88C0D0;">**Active Blueprint (Stage 2 Initialized)**</span> |
+| <span style="color: #EBCB8B;">**Status**</span> | <span style="color: #A3BE8C;">**Stage 2 Complete (`1080p60` `0`-Drop Verified; `< 80 ms` Gate Documented as Stage 5 Hardware Gap — see [`summary.md`](summary.md))**</span> |
 | <span style="color: #EBCB8B;">**Upstream Prerequisite**</span> | [Stage 1 Sign-Off Report (`blueprints/1_sw_video_pipeline/summary.md`)](../1_sw_video_pipeline/summary.md) |
 
 ---
@@ -164,11 +164,11 @@ Phase 2.1 ([`phase_2_1.md`](phase_2_1.md)) verifies the physical SDR hardware an
   - [x] **Step 2.2.5**: Eliminated inter-frame arrival jitter (`avdec_h264 thread-type=slice max-threads=1`, `CR 7/8` `3.225 Mbps` + `gop=45`, `mpegtsmux alignment=1`, zero-latency C PES-to-H.264 AU bridge over `AF_UNIX` `SOCK_DGRAM` -> `appsrc alignment=au`, `TCP_NODELAY=1` atomic MJPEG + `2`-frame FIFO, `4.1 ms` `16,384`-sample IIO blocks -> **`mean_dt = 33.35 ms`, `p95_dt = 40.68 ms`**, `0` drops, `VBER = 0`) and integrated the `:8080/timer` `60 fps` `HH:MM:SS.mmm` optical stopwatch for Phase 2.3.
   - [x] **Step 2.2.6**: Implemented native `1920x1080 @ 30 fps` RK3588 `VEPU580` hardware **Rolling Intra-Refresh / GDR** (`opi5_mpp_ir_enc.c` + local `rockchip-linux/mpp` `rc:refresh_en=1`, `gop=35`, `ir_rows=2`, High Profile CABAC, `SPS/PPS` + `recovery_point` SEI, zero-holdback MPEG-TS muxer -> **`0` periodic IDRs, max frame `9.95 KB`, `max_dt = 55.07 ms` [down from `189.7 ms`], `std_dt = 7.16 ms` [down from `23.6 ms`], `p95_dt = 44.99 ms`, `VBER = 0`**) plus `boot_id` automatic browser reload and lighter `/stream.mjpg` preview (`7.77 Mbps` vs `11.27 Mbps`).
 
-- [ ] <span style="color: #EBCB8B;">**Phase 2.3: End-to-End Wired RF Latency Benchmark & Sign-Off**</span>
-  - [ ] Deploy optical stopwatch (`screen_timer.py`) and headless in-memory meter (`measure_latency.py`).
-  - [ ] Measure empirical glass-to-glass latency across 50–100 frames over the wired SDR link.
-  - [ ] Quantify exact SDR modulation/demodulation latency adder against Stage 1 baseline (48.2 ms).
-  - [ ] Author Stage 2 sign-off report in `blueprints/2_wired_pluto_loopback/summary.md`.
+- [x] <span style="color: #A3BE8C;">**Phase 2.3: End-to-End Wired RF Latency Benchmark & Sign-Off ([`phase_2_3.md`](phase_2_3.md))**</span>
+  - [x] **Step 2.3.1**: Deployed dual `HH:MM:SS.mmm` stopwatch + `16`-tile `12-bit` `60 Hz` Gray-code optical barcode (`127.0.0.1:8080`) and `measure_phase_2_3_latency.py`; measured Phase 2.2 `1080p30` baseline at **`323.42 ms` mean (`325.06 ms` p50, `85/260` valid, `0` drops)**.
+  - [x] **Step 2.3.2**: Decomposed `323.4 ms` baseline (`127.3 ms` `leandvbtx` internal `pipebuf`s + `20.3 ms` Python pacer pipe + `11.63 ms` NV12 pipe copy + `28.8 ms` Chrome `rAF` swap chain vs Stage 1 `cv2.imshow`) and measured same-browser zero-copy RTP control (`87.4 ms` net of `2.5 ms` Wi-Fi).
+  - [x] **Step 2.3.3**: Built zero-buffer `leandvbtx_ll` (`--fill`, deleting Python pacer) and direct zero-copy `--v4l2` `opi5_mpp_ir_enc` (deleting GStreamer & NV12 pipe copy); certified `60 s` **`1080p60`** winner (`tx_k=6, p=64K, rx_b=16K, rx_k=12`: **`3,600/3,600` frames, `0` drops, `VBER = 0.0`, `22.43 dB` MER, `std_dt = 3.71 ms`, `3.05 kbps` Wi-Fi**) at **`138.54 ms` raw optical mean (`-57.2%` vs baseline; `123.16 ms` clean at `tx_k=4`; `+51.4 ms` exact SDR RF adder -> `110.0 ms` direct-display equivalent)**.
+  - [x] **Step 2.3.4**: Authored Stage 2 sign-off report in [`summary.md`](summary.md) and logged full evidence in [`backup_evidences.md`](backup_evidences.md).
 
 ---
 
@@ -181,4 +181,4 @@ Phase 2.1 ([`phase_2_1.md`](phase_2_1.md)) verifies the physical SDR hardware an
 | **PlutoSDR USB Enumeration & Wi-Fi (2.1)** | `libiio` detects AD9363 (`usb:1.2.5`) on OPi5 over pure Wi-Fi (`192.168.1.200:9488`, `eth0` unplugged) | `lsusb` + `iio_info -s` + `iio_attr` | OPi5 + Wi-Fi NIC + 1x PlutoSDR | <span style="color: #A3BE8C;">**VERIFIED PASS (46.5 C Die Temp)**</span> |
 | **RF Loopback Gain & SNR (2.1)** | Software TX gain (`-50 dB`) / manual RX (`30 dB`) verified; `MER > 20 dB`, `VBER = 0` (`180s` live webcam) | `pluto_fullduplex_io` + `leandvb` (`phase_2_1.md`) | OPi5 + Webcam + 1x PlutoSDR + Coax | <span style="color: #A3BE8C;">**VERIFIED PASS (22.01 dB MER, 5,353 frames)**</span> |
 | **Distributed Wired RF Stream (2.2)** | Uninterrupted low-jitter `1080p30` (`4.00 MSps` `CR 7/8`) video streaming from OPi5 TX to PC RX over `915 MHz` coax (`0` Wi-Fi video) | 3-min endurance + HW Intra-Refresh (`phase_2_2.md`) | 2x PlutoSDR (`usb:1.3.5` -> `usb:1.2.5`) + Coax | <span style="color: #A3BE8C;">**VERIFIED PASS (22.4 dB MER, 1080p GDR, std 7.2 ms, max 55.1 ms)**</span> |
-| **Distributed Wired RF Latency (2.3)**| Total glass-to-glass latency under 80 ms over wired SDR link | Optical latency OCR harness (`measure_latency.py`) | OPi5 + PC + PlutoSDRs | <span style="color: #4C566A;">**Planned**</span> |
+| **Distributed Wired RF Latency (2.3)**| Total glass-to-glass latency under 80 ms over wired SDR link | Dual `12-bit` Gray-code barcode + `HH:MM:SS.mmm` (`measure_phase_2_3_latency.py`, `100` frames + `60 s` endurance) | OPi5 + PC + 2x PlutoSDR | <span style="color: #EBCB8B;">**GAP (`138.54 ms` raw / `110.0 ms` direct equiv.; `-57.2%` from `323.4 ms`, `+51.4 ms` SDR adder)**</span> |
