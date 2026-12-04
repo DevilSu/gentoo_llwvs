@@ -21,6 +21,9 @@ env/
 build/
 bin/
 sw/subprojects/2_wired_pluto_loopback/leansdr/
+sw/subprojects/2_wired_pluto_loopback/pluto_fullduplex_io
+sw/subprojects/2_wired_pluto_loopback/ts_udp_bridge
+sw/subprojects/2_wired_pluto_loopback/opi5_mpp_ir_enc
 
 # Video, audio & raw IQ dumps (exclude large capture logs, whitelist test samples)
 *.ts

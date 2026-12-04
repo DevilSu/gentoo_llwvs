@@ -392,3 +392,285 @@ Live `1280x720` frame and looping animated `.webp` ([`rf_recovered_live_webcam.w
 python3 sw/subprojects/2_wired_pluto_loopback/benchmark_phase_2_1.py --mode live --duration 180
 ```
 
+
+---
+
+### Step 2.2.1: Dual-Pluto 4.00 MSps Safe RF Configuration & Half-Duplex IIO DMA Calibration
+- **Phase**: [`phase_2_2.md#51-step-221-dual-pluto-400-msps-safe-rf-configuration--half-duplex-iio-dma-calibration`](phase_2_2.md#51-step-221-dual-pluto-400-msps-safe-rf-configuration--half-duplex-iio-dma-calibration)
+- **Completed**: 2026-11-30 19:52:49
+- **Status**: **VERIFIED PASS**
+
+#### 1. Verification Objective
+Extend `pluto_fullduplex_io.c` with dedicated half-duplex `--mode tx` / `--mode rx` streaming and `F_SETPIPE_SZ` pipe clamping, resolve the host `192.168.2.0/24` subnet collision by permanently migrating PlutoSDR #2 (`Serial 10447376de0b0002f8ff0900fafa99f54d`) to `192.168.3.1` (`192.168.3.10/24` host), deterministically lock safe `915.0 MHz`, `4.00 MSps` (`16.00 MB/s`) RF attributes across Orange Pi 5 PlutoSDR #1 (`usb:1.3.5`, `-50.0 dB` TX) and Linux PC PlutoSDR #2 (`usb:1.12.5`, `25.0 dB` manual RX with unused TX muted at `-89.75 dB @ 965.0 MHz`), and validate `10.0` seconds (`40,000,000` complex samples) of sustained distributed half-duplex USB 2.0 DMA across the SMA coaxial cable with zero ADC clipping.
+
+#### 2. Quantitative Results & Logs
+- **Zynq-7010 `iiiod` USB Transaction Overhead Sweep at `4.00 MSps` (`usb:1.12.5`)**:
+  - At `buf = 4,096` samples (`1.024 ms` per block = `976.5` synchronous `iiiod` `READBUF`/`WRITEBUF` round-trips/s), PlutoSDR's Cortex-A9 `iiiod` USB protocol turnaround capped throughput at `3.282 MSps` TX (`OPi5`) and `3.214 MSps` RX (`Linux PC`).
+  - Sweeping `(buf_samples, kbufs)` identified `3 x 16,384` samples (`4.096 ms` per block = `244` URBs/s, `12.288 ms` total ring—`2.5x` lower latency than Phase 2.1's `31.2 ms` full-duplex ring) as the optimal knee achieving `99.98%` bit-exact `4.000 MSps`:
+
+| IIO Ring Config (`kbufs x buf_samples`) | Block Period (`@ 4.00 MSps`) | Total Ring Latency | Measured RX Rate (`MSps`) | Rate Error |
+| :---: | :---: | :---: | :---: | :---: |
+| `2 x 4,096` | `1.024 ms` | `2.048 ms` | `3.214 MSps` | `-19.65%` |
+| `2 x 8,192` | `2.048 ms` | `4.096 ms` | `3.881 MSps` | `-2.98%` |
+| `3 x 8,192` | `2.048 ms` | `6.144 ms` | `3.936 MSps` | `-1.60%` |
+| `2 x 16,384` | `4.096 ms` | `8.192 ms` | `3.940 MSps` | `-1.50%` |
+| **`3 x 16,384` (Selected)** | **`4.096 ms`** | **`12.288 ms`** | **`3.998 MSps`** | **`-0.05%`** |
+
+- **10-Second Distributed Dual-Pluto `4.00 MSps` Coaxial DMA Log**:
+```text
+[OK] Linux PC RX PlutoSDR #2 : usb:1.12.5 (192.168.3.1 / host 192.168.3.10/24)
+  [PC RX] RX LO Frequency   : 914999998 Hz
+  [PC RX] Unused TX LO Park : 965000000 Hz (-89.750000 dB)
+  [PC RX] Sampling Rate     : 4000000 Sps
+  [PC RX] RF Bandwidth      : 4000000 Hz
+  [PC RX] RX Gain Mode/Val  : manual / 25.000000 dB
+  [PC RX] AD9363 Die Temp   : 41228 mC
+  [OPi5 TX] Detected URI    : usb:1.3.5
+  [OPi5 TX] TX LO Frequency : 914999998 Hz (Unused RX LO parked @ 864999998 Hz)
+  [OPi5 TX] Sampling Rate   : 4000000 Sps
+  [OPi5 TX] RF Bandwidth    : 4000000 Hz
+  [OPi5 TX] TX Hardware Gain: -50.000000 dB
+  [OPi5 TX] AD9363 Die Temp : 42982 mC
+  [OPi5 TX] [pluto_io] DONE mode=tx elapsed=13.003s tx_samples=52002816 tx_msps=3.999 rx_samples=0 rx_msps=0.000 rssi="N/A" kbufs=3 buf=16384
+  [PC   RX] [pluto_io] DONE mode=rx elapsed=10.004s tx_samples=0 tx_msps=0.000 rx_samples=40000000 rx_msps=3.998 rssi="64.75 dB" kbufs=3 buf=16384
+  Distributed RX Capture    : 40,000,000 complex samples (160.00 MB in 10.004s)
+  Half-Duplex USB 2.0 Rates : OPi5 TX = 3.999 MSps (16.00 MB/s) | PC RX = 3.998 MSps (15.99 MB/s)
+  IIO Ring Buffer Latency   : 3 x 16384 samples = 12.288 ms per radio
+  PC Pluto #2 12-Bit ADC    : RMS=46.1, Peak=119 / 2047 (5.8% FS), Clipped Samples=0
+```
+
+#### 3. Visual & Timing Evidence
+- **Half-Duplex DMA Timing Budget**: Each PlutoSDR operates with `3 x 16,384` sample kernel buffers (`4.096 ms` per USB bulk URB, `12.288 ms` maximum ring depth at `4.00 MSps`), achieving `3.999 MSps` (`16.00 MB/s`) on OPi5 `usb:1.3.5` and `3.998 MSps` (`15.99 MB/s`) on Linux PC `usb:1.12.5` simultaneously across the `915.0 MHz` SMA coaxial jumper (`-64.75 dBm` RSSI, `Peak = 119 / 2047` = `5.8%` full scale, `0` clipped samples).
+
+#### 4. Reproducibility Command
+```bash
+./sw/subprojects/2_wired_pluto_loopback/configure_dual_pluto_rf.sh --verify-dma
+```
+
+---
+
+### Step 2.2.2: Zero-Calibration Blind Carrier Lock Verification Across Two Independent 40 MHz Crystals
+- **Phase**: [`phase_2_2.md#52-step-222-zero-calibration-blind-carrier-lock-verification-across-two-independent-40-mhz-crystals`](phase_2_2.md#52-step-222-zero-calibration-blind-carrier-lock-verification-across-two-independent-40-mhz-crystals)
+- **Completed**: 2026-11-30 20:49:38
+- **Status**: **VERIFIED PASS**
+
+#### 1. Verification Objective
+Verify plug-and-play **Zero-Calibration Blind Carrier Lock** (`+-250.0 kHz` automatic Costas pull-in at `2.00 MSym/s` `CR 3/4`, zero `--tune` pre-calibration) across the two independent `40 MHz` crystals of Orange Pi 5 PlutoSDR #1 (`usb:1.3.5`) and Linux PC PlutoSDR #2 (`usb:1.2.5` / `192.168.3.1`) over `15.0` seconds (`60,000,000` RX IQ samples at `4.00 MSps`, `915.0 MHz`), confirming `< 1.0 s` blind lock acquisition, `MER > 20 dB`, `VBER = 0.000000`, and `0` dropped `188`-byte MPEG-TS packets.
+
+#### 2. Quantitative Results & Logs
+- **Desktop `x86_64` `leandvb` (`-O3 -march=native -funroll-loops`, Strict IEEE-754) Mode Benchmark**:
+  - Compiling with `-Ofast` (`-ffast-math`) corrupted IEEE-754 phase-modulo rounding inside `leansdr`, whereas strict `-O3 -march=native -funroll-loops` enabled clean AVX2 throughput.
+  - Benchmarking `2.00 MSym/s` (`4.00 MSps`) `CR 3/4` modes revealed that `leansdr`'s scalar `--viterbi` template caps at `2.06 MSps` (`< 4.00 MSps` real-time), whereas the vectorized RRC + algebraic syndrome path (`--sampler rrc --rrc-rej 15`) sustains **`33.31 MSps` (`8.3x` real-time)**:
+
+| `leandvb` Configuration (`-O3 -march=native`, `4.00 MSps` `CR 3/4`) | Achieved CPU Rate (`MSps`) | Real-Time Margin (`vs 4.00 MSps`) | Reference `MER` (`dB`) |
+| :--- | :---: | :---: | :---: |
+| `--sampler linear` (Algebraic FEC) | `35.03 MSps` | `8.76x` | `17.2 dB` |
+| `--sampler rrc --rrc-rej 10` (Algebraic FEC) | `35.13 MSps` | `8.78x` | `22.9 dB` |
+| **`--sampler rrc --rrc-rej 15` (Algebraic FEC — Selected)** | **`33.31 MSps`** | **`8.33x`** | **`24.6 dB`** |
+| `--sampler rrc --rrc-rej 10 --viterbi` (Scalar 64-State Viterbi) | `2.06 MSps` | `0.52x` *(Overruns)* | `22.9 dB` |
+
+- **15-Second Zero-Calibration Blind Lock Telemetry ([`step_2_2_2_blind_lock.json`](../../hw/subprojects/2_wired_pluto_loopback/step_2_2_2_blind_lock.json))**:
+```text
+  [PC RX IIO] [pluto_io] DONE mode=rx elapsed=15.005s tx_samples=0 tx_msps=0.000 rx_samples=60000000 rx_msps=3.999 rssi="46.50 dB" kbufs=3 buf=16384
+  [OPi5 TX  ] [pluto_io] DONE mode=tx elapsed=15.716s tx_samples=62881792 tx_msps=4.001 rx_samples=0 rx_msps=0.000 rssi="N/A" kbufs=4 buf=32768
+  LOCK State Timeline       : [(0.029, 0), (0.046, 1)]
+  Blind Lock Acquisition    : 46.0 ms (Target < 1000 ms, 0 pre-tuning)
+  Lock Drops Over 15s       : 0
+  Dual-Crystal Natural CFO  : Mean = +1607.2 Hz (+1.76 ppm @ 915 MHz) | Range = [+1184, +1976] Hz
+  Blind Pull-In Headroom    : |1.61 kHz| / 250.00 kHz (0.6% of window used)
+  Modulation Error Ratio    : Mean = 22.51 dB (Min 20.9 dB, Max 23.1 dB)
+  Steady-State Max VBER     : 0.000000
+  Recovered 0x47 MPEG-TS    : 27,536 pkts (1835.7 pkt/s = 2.761 Mbps, Seq Checked=25,809, Gaps=0)
+[SUCCESS] Step 2.2.2 PASSED: Plug-and-play blind carrier lock verified!
+```
+
+#### 3. Visual & Timing Evidence
+- **Blind Acquisition & Crystal Drift Budget**: Without any `--tune` hint, `leandvb` locked onto the distributed `915.0 MHz` `2.00 MSym/s` carrier in **`46.0 ms`** (`LOCK 0` at `29 ms` -> `LOCK 1` at `46 ms`, `0` drops over `15.005 s`), tracking a natural inter-crystal offset of **`+1,607.2 Hz` (`+1.76 ppm`)**—consuming just **`0.6%`** of the `+-250.0 kHz` automatic blind pull-in range while delivering **`2.761 Mbps`** (`27,536` MPEG-TS packets, `0` sequence gaps).
+
+#### 4. Reproducibility Command
+```bash
+python3 sw/subprojects/2_wired_pluto_loopback/verify_dual_pluto_blind_lock.py --duration 15
+```
+
+---
+
+### Step 2.2.3: Distributed Recorded 5-Second 1080p30 Video Playback over 915 MHz Coaxial Link
+- **Phase**: [`phase_2_2.md#53-step-223-distributed-recorded-5-second-1080p30-video-playback-over-915-mhz-coaxial-link`](phase_2_2.md#53-step-223-distributed-recorded-5-second-1080p30-video-playback-over-915-mhz-coaxial-link)
+- **Completed**: 2026-12-01 18:18:11
+- **Status**: **VERIFIED PASS**
+
+#### 1. Verification Objective
+Record a deterministic `5.0-second` (`150`-frame) native `1920x1080 @ 30 fps` (`2.10 Mbps` Constrained Baseline MPP H.264) reference clip (`opi5_webcam_1080p30_5s_ref.ts`) from `/dev/video0` on the Orange Pi 5, stream it in seamless `2.765 Mbps` CBR loop (`--mode recorded`) from Orange Pi 5 PlutoSDR #1 (`usb:1.3.5`) across the `915.0 MHz` SMA coaxial jumper (`2.00 MSym/s`, `4.00 MSps`, QPSK `CR 3/4`) into Linux PC PlutoSDR #2 (`usb:1.2.5` -> blind-locking `leandvb` -> `tsdemux ignore-pcr=true latency=0` -> `avdec_h264` -> `:8080` web viewer) for `30.0` seconds, and verify `1920x1080` decoding, `0` lock drops, `VBER = 0.000000`, and `< 15 kbps` Orange Pi 5 Wi-Fi TX traffic (`zero Wi-Fi video`).
+
+#### 2. Quantitative Results & Logs
+- **1080p30 Reference Recording Verification (`record_opi5_5s_clip.sh --1080p30`)**:
+  - `ffprobe` & host decode confirmed `150/150` frames (`5.009356 s`), `1920x1080 @ 30 fps` Constrained Baseline H.264, `1,314,684 B` (`6,993` TS packets = `2,099,565 bps` / `2.100 Mbps`, leaving `24.1%` margin inside the `2.765 Mbps` `CR 3/4` RF link), midpoint luma `mean = 101.5`, `std = 76.8`.
+- **GIL-Free Asset Export & Fast `3 ms` `lsusb` URI Discovery**:
+  - Replaced `iio_info -s` (`5.0 s` mDNS timeout) at TX/RX launch with `lsusb` `0456:b673` bus/device parsing (`3 ms`), cutting cold-start blind lock latency from `5,484 ms` to **`144.2 ms`**.
+  - Offloaded `75`-frame animated `.webp` encoding to an isolated child process (`subprocess.run`) so Python's GIL never stalls the `leandvb` -> `tsdemux` stream (`0` lock drops).
+- **30-Second Distributed `1080p30` Coaxial RF Telemetry ([`phase_2_2_recorded_benchmark.json`](../../hw/subprojects/2_wired_pluto_loopback/phase_2_2_recorded_benchmark.json))**:
+```text
+[INFO] PC Pluto #2 Blind RX Active on usb:1.2.5 -> http://localhost:8080
+  [  1.0s / 30s] LOCK=1 (drops=0) | MER=21.60 dB | VBER=0.000000 | CFO=+1765.0 Hz | Decoded=   2 (1920x1080 @ 54.3 fps)
+  [  3.0s / 30s] LOCK=1 (drops=0) | MER=23.10 dB | VBER=0.000000 | CFO=+1618.0 Hz | Decoded=  74 (1920x1080 @ 40.6 fps)
+  [ 10.0s / 30s] LOCK=1 (drops=0) | MER=22.80 dB | VBER=0.000000 | CFO=+1389.0 Hz | Decoded= 265 (1920x1080 @ 26.5 fps)
+  [ 20.0s / 30s] LOCK=1 (drops=0) | MER=22.00 dB | VBER=0.000000 | CFO=+1951.0 Hz | Decoded= 535 (1920x1080 @ 26.2 fps)
+  [ 25.0s / 30s] LOCK=1 (drops=0) | MER=22.10 dB | VBER=0.000000 | CFO=+1628.0 Hz | Decoded= 671 (1920x1080 @ 26.3 fps)
+Blind Lock: 144.2 ms | Lock Drops: 0 | Mean MER: 22.44 dB (Max 23.1 dB) | Steady-State Max VBER: 0.000000
+Decoded: 807 frames (1920x1080 @ 30.67 fps, 54,103 TS packets) | OPi5 Wi-Fi TX: 2.15 kbps (8,953 B in 33.34s = ZERO Wi-Fi video!)
+Thermals: RK3588 Load 0.35 (38.8 C) | OPi5 Pluto #1: 43.0 C | PC Pluto #2: 43.0 C
+```
+
+#### 3. Visual & Timing Evidence
+Native `1920x1080` Full HD frame and looping animated `.webp` ([`rf_dual_pluto_1080p30_recorded_5s.webp`](../../hw/subprojects/2_wired_pluto_loopback/rf_dual_pluto_1080p30_recorded_5s.webp)) decoded directly from Linux PC PlutoSDR #2 (`usb:1.2.5`) after `915.0 MHz` `2.00 MSym/s` QPSK `CR 3/4` coaxial RF transit from Orange Pi 5 PlutoSDR #1 (`usb:1.3.5`):
+
+![Post-915 MHz Dual-Pluto RF-Recovered 1920x1080 Frame (Recorded 5s Clip)](../../hw/subprojects/2_wired_pluto_loopback/rf_dual_pluto_1080p30_recorded_5s.jpg)
+
+#### 4. Reproducibility Command
+```bash
+./sw/subprojects/2_wired_pluto_loopback/record_opi5_5s_clip.sh --1080p30
+python3 sw/subprojects/2_wired_pluto_loopback/benchmark_phase_2_2.py --mode recorded --duration 30
+```
+
+---
+
+### Step 2.2.4: Distributed Real-Time Live 1080p30 Webcam Feed (180s Endurance) over 915 MHz Coaxial Link
+- **Phase**: [`phase_2_2.md#54-step-224-distributed-real-time-live-1080p30-webcam-feed-180s-endurance-over-915-mhz-coaxial-link`](phase_2_2.md#54-step-224-distributed-real-time-live-1080p30-webcam-feed-180s-endurance-over-915-mhz-coaxial-link)
+- **Completed**: 2026-12-01 19:26:37
+- **Status**: **VERIFIED PASS**
+
+#### 1. Verification Objective
+Stream live optical `1920x1080 @ 30 fps` MJPG video from `/dev/video0` on the Orange Pi 5 through Rockchip MPP hardware H.264 compression (`2.05–2.20 Mbps`), whitened `2.765 Mbps` CBR null-packet stuffing (`cbr_ts_pacer.py`), native ARM64 `leandvbtx` (`2.00 MSym/s` QPSK `CR 3/4`), and `pluto_fullduplex_io -m tx` (`4.00 MSps` on `usb:1.3.5`) across the `915.0 MHz` SMA coaxial cable into Linux PC PlutoSDR #2 (`usb:1.2.5`) -> blind-locking AVX2 `leandvb` -> zero-GIL C `ts_udp_bridge` -> GStreamer `tsdemux ignore-pcr=true latency=0` -> `:8080` Tailscale live web viewer for `180.0` continuous seconds (`720,000,000` IQ samples).
+
+#### 2. Quantitative Results & Logs
+- **Zero-GIL C Loopback Bridge (`ts_udp_bridge.c`) & Wi-Fi Background Scan Cushion (`6 x 32,768`)**:
+  - Replacing the Python `_ts_forwarder` thread with a compiled C `MSG_DONTWAIT` pipe-to-UDP forwarder (`ts_udp_bridge.c`) decoupled `leandvb` completely from Python's GIL when streaming `30 fps` `960x540` MJPEG over Tailscale (`http://100.122.199.31:8080`).
+  - Expanding OPi5 TX kernel buffers from `4 x 32,768` (`32.8 ms`) to `6 x 32,768` (`49.1 ms`) absorbed periodic `130-second` `rtl8821cu` Wi-Fi background scan IRQ spikes while `/dev/video0` streamed live `1080p30` MJPG concurrently, achieving **`0` lock drops** across the full `180.0 s` run.
+- **180-Second Distributed Live `1080p30` RF Endurance Telemetry ([`phase_2_2_benchmark.json`](../../hw/subprojects/2_wired_pluto_loopback/phase_2_2_benchmark.json))**:
+```text
+[INFO] PC Pluto #2 Blind RX Active on usb:1.2.5 -> http://localhost:8080
+  [  1.0s / 180s] LOCK=1 (drops=0) | MER=22.20 dB | VBER=0.000000 | CFO=+1871.0 Hz | Decoded=   5 (1920x1080 @ 39.3 fps)
+  [ 30.1s / 180s] LOCK=1 (drops=0) | MER=22.80 dB | VBER=0.000000 | CFO=+1816.0 Hz | Decoded= 882 (1920x1080 @ 30.3 fps)
+  [ 60.1s / 180s] LOCK=1 (drops=0) | MER=21.90 dB | VBER=0.000000 | CFO=+1919.0 Hz | Decoded=1783 (1920x1080 @ 30.0 fps)
+  [ 90.2s / 180s] LOCK=1 (drops=0) | MER=22.90 dB | VBER=0.000000 | CFO=+1916.0 Hz | Decoded=2683 (1920x1080 @ 30.0 fps)
+  [120.2s / 180s] LOCK=1 (drops=0) | MER=22.80 dB | VBER=0.000000 | CFO=+1230.0 Hz | Decoded=3584 (1920x1080 @ 33.1 fps)
+  [150.2s / 180s] LOCK=1 (drops=0) | MER=22.70 dB | VBER=0.000000 | CFO=+1443.0 Hz | Decoded=4484 (1920x1080 @ 32.1 fps)
+  [175.3s / 180s] LOCK=1 (drops=0) | MER=22.90 dB | VBER=0.000000 | CFO=+1650.0 Hz | Decoded=5234 (1920x1080 @ 32.5 fps)
+Blind Lock: 571.9 ms | Lock Drops: 0 | Mean MER: 22.58 dB (Min 21.1, Max 23.5 dB) | Steady-State Max VBER: 0.000000
+Dual-Crystal CFO: Mean +1,547.7 Hz (Range [+1,183.0, +1,987.0] Hz = 804 Hz peak-to-peak thermal drift over 180s)
+Total Decoded: 5,384 Full HD 1920x1080 frames (31.02 fps) | OPi5 Wi-Fi TX: 2.19 kbps (50,203 B in 183.3s = ZERO Wi-Fi video!)
+Thermals & Load: RK3588 Load 1.31 (41.6 C) | OPi5 Pluto #1: 44.7 C | PC Pluto #2: 44.7 C
+```
+
+#### 3. Visual & Timing Evidence
+Live `1920x1080` Full HD webcam frame and looping animated `.webp` ([`rf_dual_pluto_1080p30_live_webcam.webp`](../../hw/subprojects/2_wired_pluto_loopback/rf_dual_pluto_1080p30_live_webcam.webp)) captured directly from Linux PC PlutoSDR #2 (`usb:1.2.5`) during the `180-second` distributed `915.0 MHz` coaxial endurance run:
+
+![Post-915 MHz Dual-Pluto RF-Recovered Live 1080p30 Webcam Frame](../../hw/subprojects/2_wired_pluto_loopback/rf_dual_pluto_1080p30_live_webcam.jpg)
+
+#### 4. Reproducibility Command
+```bash
+python3 sw/subprojects/2_wired_pluto_loopback/benchmark_phase_2_2.py --mode live --duration 180
+```
+
+
+---
+
+### Step 2.2.5: Low-Jitter Frame Pacing, Smooth MJPEG Streaming & Optical Timer Integration
+- **Phase**: [`phase_2_2.md#55-step-225-low-jitter-frame-pacing-smooth-mjpeg-streaming--optical-timer-integration`](phase_2_2.md#55-step-225-low-jitter-frame-pacing-smooth-mjpeg-streaming--optical-timer-integration)
+- **Completed**: 2026-12-02 07:54:14
+- **Status**: **VERIFIED PASS**
+
+#### 1. Verification Objective
+Eliminate browser live-view frame-arrival jitter (`> 100 ms` `p95` bursts observed in Step 2.2.4 despite `0` RF drops) while simultaneously removing hidden MPEG-TS mux/demux holdback latency and integrating a `60 fps` `HH:MM:SS.mmm` optical stopwatch (`/timer` and `127.0.0.1` auto-overlay) for Phase 2.3 glass-to-glass OCR latency testing. Target acceptance criteria: `mean_dt_ms` within `33.3 +- 1.5 ms`, `p95_dt_ms < 48.0 ms`, `0` lock drops, `Mean MER >= 20.0 dB`, `Steady-State VBER < 1e-4` (`target 0`), and `< 15 kbps` OPi5 Wi-Fi TX traffic over a `30.0 s` live `1920x1080 @ 30 fps` RF run.
+
+#### 2. Quantitative Results & Logs
+- **Root-Cause Stage-by-Stage Jitter Isolation (`v4l2src` -> `leandvb` -> `tsdemux` -> `appsink`)**:
+  - **Orange Pi 5 Encoder Baseline (`v4l2src` -> `mpph264enc` -> `mpegtsmux`)**: Clockwork `mean = 33.4 ms`, `std = 2.0 ms`, `p95 = 36.5 ms` across `109` consecutive live `1080p30` frames.
+  - **RK3588 `mpph264enc gop=60` Hardware Bug Discovered**: Probing NAL unit output on the Orange Pi 5 revealed `gop=60` emitted only **1 IDR frame** at frame 0 out of `130` frames (`{9: 130, 7: 1, 8: 1, 5: 1, 1: 129}`), causing any late-joining RF receiver to drop every subsequent P-frame. Stepping to **`gop=45`** (`1.5 s` interval, `qp-init=32 qp-min=30 qp-max=48`) emitted clean periodic IDRs + SPS/PPS (`39.5–49.5 KB`) while keeping `97.8%` (`44/45`) of frames as compact `~4–5 KB` P-frames (`~10–12 ms` wire transit at `CR 7/8`).
+  - **`mpegtsmux alignment=7` Tail-Packet Holdback & `tsdemux` Oscillation Discovered**: Even when `PUSI=1` PES headers exited `leandvb` smoothly (`p95 = 39.8 ms`), `tsdemux` output exhibited periodic `[9–13 ms, 53–61 ms]` pairs (`p95 = 66.64 ms`). Tracing `(dt_ms, au_bytes)` proved that `mpegtsmux alignment=7` buffered the last `1–6` trailing TS packets of every non-multiple-of-7 frame for a full `33.3 ms` frame period until the next frame arrived, and `tsdemux` ignored bounded `PES_packet_length` headers.
+  - **Fix Deployed (`mpegtsmux alignment=1` + Zero-Latency C PES-to-H.264 AU Bridge + `avdec_h264 thread-type=slice max-threads=1` + `TCP_NODELAY=1`)**: Switching to `mpegtsmux alignment=1` on the Orange Pi 5 and upgrading `ts_udp_bridge.c` to parse exact `PES_packet_length` on `PID 0x41` and flush complete H.264 Access Units via `AF_UNIX` `SOCK_DGRAM` (`MSG_DONTWAIT`) into `appsrc caps=video/x-h264,stream-format=byte-stream,alignment=au` bypassed `tsdemux` and `h264parse` 1-frame lookahead completely, slashing `p95_dt_ms` from `> 100 ms` (`Step 2.2.4`) -> `66.64 ms` (`alignment=7`) -> **`40.68 ms`** (`appsink`)!
+
+| Pipeline Iteration (Live `1080p30` over `915 MHz` Dual-Pluto Coax) | FEC / TS Rate | `mean_dt_ms` | `p95_dt_ms` | `Mean MER` | `VBER` | Lock Drops |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Step 2.2.4 (`avdec max-threads=4`, `gop=15`, `alignment=7`, `tsdemux`) | `CR 3/4` (`2.765 Mbps`) | `~33.3 ms` | `> 100 ms` *(4-frame burst)* | `22.58 dB` | `0.000000` | `0` |
+| Step 2.2.5 Rev A (`slice max-threads=1`, `gop=45`, `alignment=7`, `tsdemux`) | `CR 7/8` (`3.225 Mbps`) | `33.26 ms` | `66.64 ms` *(tail holdback)* | `22.69 dB` | `0.000000` | `0` |
+| **Step 2.2.5 Final (`alignment=1`, C PES->H264 AU Bridge, `appsrc`, `TCP_NODELAY`)** | **`CR 7/8` (`3.225 Mbps`)** | **`33.35 ms`** | **`40.68 ms`** | **`22.57 dB`** | **`0.000000`** | **`0`** |
+
+- **30-Second Low-Jitter `CR 7/8` Live RF Telemetry ([`phase_2_2_lowjitter_benchmark.json`](../../hw/subprojects/2_wired_pluto_loopback/phase_2_2_lowjitter_benchmark.json))**:
+```text
+[INFO] PC Pluto #2 Blind RX Active on usb:1.2.5 -> http://localhost:8080
+  [  3.0s / 30s] LOCK=1 (drops=0) | MER=23.10 dB | VBER=0.000000 | CFO=+1108.0 Hz | Decoded=  33 (1920x1080 @ 34.0 fps) | dt_std= 6.4ms p95=47.4ms
+  [ 10.0s / 30s] LOCK=1 (drops=0) | MER=22.90 dB | VBER=0.000000 | CFO= +950.0 Hz | Decoded= 244 (1920x1080 @ 30.0 fps) | dt_std=20.7ms p95=44.7ms
+  [ 20.7s / 30s] LOCK=1 (drops=0) | MER=21.40 dB | VBER=0.000000 | CFO=+1016.0 Hz | Decoded= 563 (1920x1080 @ 30.0 fps) | dt_std=21.8ms p95=40.5ms
+  [ 25.7s / 30s] LOCK=1 (drops=0) | MER=22.90 dB | VBER=0.000000 | CFO= +940.0 Hz | Decoded= 714 (1920x1080 @ 30.0 fps) | dt_std=20.0ms p95=40.5ms
+Final Summary:
+  Code Rate: CR 7/8 (3.225 Mbps TS @ 2.00 MSym/s) | Blind Lock: 1131.5 ms | Lock Drops: 0
+  Mean MER: 22.57 dB (Min 21.4, Max 23.1 dB) | Steady-State Max VBER: 0.000000 | Mean CFO: +1,159.0 Hz
+  Decoded: 864 live 1920x1080 frames (30.34 fps) | Inter-Frame Jitter: mean=33.35 ms, p95=40.68 ms (300 samples)
+  OPi5 Wi-Fi TX: 2.15 kbps (8,922 B in 33.2s = ZERO Wi-Fi video) | RK3588: 38.8 C (load 1.05) | Plutos: 42.1 C TX / 38.6 C RX
+[SUCCESS] Phase 2.2 Low-Jitter (live 1080p30) Passed!
+```
+
+#### 3. Visual & Timing Evidence
+- Verified smooth `TCP_NODELAY = 1` + single atomic `sendall()` + `2`-frame MJPEG FIFO live stream at `http://localhost:8080` and `http://100.122.199.31:8080`, plus integrated `60 fps` `HH:MM:SS.mmm` optical stopwatch (`/timer` and `POST /api/timer_mode?enable=1` auto-overlay on `127.0.0.1`) and `GET /api/latest_frame.npy` arrival-timestamped native `1080p` frame endpoint for Phase 2.3 optical OCR.
+- Updated low-jitter `1920x1080` snapshot ([`rf_dual_pluto_1080p30_live_webcam.jpg`](../../hw/subprojects/2_wired_pluto_loopback/rf_dual_pluto_1080p30_live_webcam.jpg)) and looping `.webp` ([`rf_dual_pluto_1080p30_live_webcam.webp`](../../hw/subprojects/2_wired_pluto_loopback/rf_dual_pluto_1080p30_live_webcam.webp)) exported with `0` RF drops.
+
+#### 4. Reproducibility Command
+```bash
+python3 sw/subprojects/2_wired_pluto_loopback/benchmark_phase_2_2.py --mode live --duration 30 --cr 7/8
+```
+
+
+---
+
+### Step 2.2.6: Native 1080p30 RK3588 Hardware Rolling Intra-Refresh (Zero Periodic IDR Hitch)
+- **Phase**: [`phase_2_2.md#56-step-226-native-1080p30-rk3588-hardware-rolling-intra-refresh-zero-periodic-idr-hitch`](phase_2_2.md#56-step-226-native-1080p30-rk3588-hardware-rolling-intra-refresh-zero-periodic-idr-hitch)
+- **Completed**: 2026-12-03 20:58:22
+- **Status**: **VERIFIED PASS**
+
+#### 1. Verification Objective
+Eliminate the periodic `~0.19 s` (`166–190 ms`) display freeze occurring every `1.5 s` (`gop=45`)—caused by `~50–75 KB` `1080p` H.264 IDR keyframes draining across the fixed `3.225 Mbps` (`403 KB/s`) `CR 7/8` RF link—while keeping **full native `1920x1080 @ 30 fps` resolution**. Target acceptance criteria: per-frame steady-state byte size `<= 13.4 KB` (`< 33.3 ms` wire time), clean mid-stream NO-IDR Gradual Decoding Refresh (GDR) late-join recovery within `<= 2.0 s`, `max_dt_ms < 65 ms`, `std_dt_ms < 8 ms`, `p95_dt_ms < 45 ms`, `0` lock drops, `Mean MER >= 20 dB`, and `VBER == 0.000000`.
+
+#### 2. Quantitative Results & Logs
+- **Native RK3588 `VEPU580` Hardware GDR (`librockchip_mpp` 2026-11-03 local build)**:
+  - Stock Debian `librockchip-mpp1 1.5.0-1` (`2022-08`) lacked `rc:refresh_en` / `rc:refresh_mode` / `rc:refresh_num`. Shallow-cloned and compiled official `rockchip-linux/mpp` (`9b56348`) into the subproject-local `mpp_local/` prefix on the Orange Pi 5 (zero `sudo`, zero system library changes), fixing a 1-line `access("/dev/dma_heap", F_OK | R_OK)` -> `access("/dev/dma_heap/system", R_OK | W_OK)` check in `osal/mpp_runtime.c` so non-root `video`-group users fall back cleanly to `/dev/dri/card0` (`allocator_drm`).
+  - Authored [opi5_mpp_ir_enc.c](../../sw/subprojects/2_wired_pluto_loopback/opi5_mpp_ir_enc.c): High Profile CABAC (`profile=100`, `cabac_en=1`, `trans8x8=1`, `const_intra=1`), `rc:refresh_en=1`, `rc:refresh_mode=0` (MB row sweep), `rc:refresh_num=2` (`32 px` + VEPU580 `32 px` overlap), `rc:gop=35` (`34`-frame = `1.13 s` continuous sweep replacing periodic IDRs), periodic `SPS+PPS` + ISO/IEC 14496-10 D.1.7 `recovery_point` SEI (`~50 B` every `15` frames = `0.5 s`), and built-in zero-holdback exact-`PES_packet_length` MPEG-TS `PID 0x41` muxing. Used `fdsink fd=3 3>&1 1>/dev/null` with `1920x1088` (`3,133,440 B`) 16-aligned `mppjpegdec` NV12 stride to avoid `librga` stdout banner corruption and vertical stride drift.
+- **Standalone Flat-Frame & NO-IDR Late-Join Recovery Proof (`120` live `1080p30` frames)**:
+  - `IDR count in F1..F119: 0` (single initial IDR at `F0000` only!).
+  - Steady-state `F10..F119` frame sizes: `min = 4.52 KB`, **`avg = 7.41 KB` (`18.4 ms` wire time)**, **`std = 1.22 KB` (`+-3.0 ms`)**, `p95 = 9.58 KB`, **`max = 9.95 KB` (`25.3 ms` wire time — `7.5x` smaller than `75 KB` / `186 ms` IDRs, every single frame `< 33.3 ms`!)**.
+  - Dropping `F0..F29` (zero IDR frames sent) and feeding `F30..F119` into `avdec_h264 output-corrupt=true discard-corrupted-frames=false` decoded `79` frames and swept cleanly from top to bottom (`ir_gdr35_mid_sweep.jpg` -> `ir_gdr35_full_recovered.jpg`, 100% artifact-free true-color `1920x1080`).
+
+| Pipeline Iteration (Live `1920x1080 @ 30 fps` over `915 MHz` Coax) | Steady Frame Max | `mean_dt_ms` | `std_dt_ms` | `p95_dt_ms` | **`max_dt_ms`** | `VBER` / Drops |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Step 2.2.4 (`max-threads=4`, `gop=15`, `CR 3/4`, `alignment=7`, `tsdemux`) | `~55 KB` | `~33.3 ms` | `> 35 ms` | `> 100 ms` | `> 200 ms` | `0.0` / `0` |
+| Step 2.2.5 (`slice max-threads=1`, `gop=45`, `CR 7/8`, `alignment=1`, C AU) | `~75 KB` *(IDR)* | `33.35 ms` | `20.92 ms` | `40.68 ms` | `166.09 ms` *(189.7 live)* | `0.0` / `0` |
+| **Step 2.2.6 (`opi5_mpp_ir_enc` HW VEPU580 GDR, `gop=35`, `ir_rows=2`)** | **`9.95 KB`** | **`33.34 ms`** | **`7.16 ms`** | **`44.99 ms`** | **`55.07 ms`** | **`0.0` / `0`** |
+
+- **30-Second Live `1080p30` Hardware Intra-Refresh RF Telemetry ([`phase_2_2_intra_refresh_benchmark.json`](../../hw/subprojects/2_wired_pluto_loopback/phase_2_2_intra_refresh_benchmark.json))**:
+```text
+[INFO] PC Pluto #2 Blind RX Active on usb:1.2.5 -> http://localhost:8080
+  [  2.0s / 30s] LOCK=1 (drops=0) | MER=22.50 dB | VBER=0.000000 | CFO=+1810.0 Hz | Decoded=  31 (1920x1080 @ 30.6 fps) | dt_std= 4.2ms p95=39.6ms
+  [ 10.0s / 30s] LOCK=1 (drops=0) | MER=22.60 dB | VBER=0.000000 | CFO=+1197.0 Hz | Decoded= 271 (1920x1080 @ 30.0 fps) | dt_std= 8.7ms p95=47.4ms
+  [ 20.0s / 30s] LOCK=1 (drops=0) | MER=22.80 dB | VBER=0.000000 | CFO=+1890.0 Hz | Decoded= 572 (1920x1080 @ 30.0 fps) | dt_std= 7.6ms p95=44.8ms
+  [ 25.0s / 30s] LOCK=1 (drops=0) | MER=22.40 dB | VBER=0.000000 | CFO=+1216.0 Hz | Decoded= 722 (1920x1080 @ 30.0 fps) | dt_std= 7.3ms p95=44.0ms
+Final Summary:
+  Resolution: 1920x1080 @ 30.01 fps (872 live frames) | Code Rate: CR 7/8 (3.225 Mbps) | Blind Lock: 748.9 ms | Drops: 0
+  Mean MER: 22.38 dB (Min 21.4, Max 23.1 dB) | Steady-State Max VBER: 0.000000 | Mean CFO: +1,521.8 Hz
+  Inter-Frame Jitter (300 samples): mean=33.34 ms, std=7.16 ms, p95=44.99 ms, min=15.61 ms, max=55.07 ms
+  OPi5 Wi-Fi TX: 2.27 kbps (9,417 B in 33.2s = ZERO Wi-Fi video) | RK3588: 43.5 C (load 0.76) | Plutos: 45.6 C TX / 44.7 C RX
+  Remote /stream.mjpg preview (800x450 @ q=58): 30.5 fps, avg 31.1 KB/frame = 7.77 Mbps (down from 11.27 Mbps)
+[SUCCESS] Phase 2.2 Low-Jitter (live 1080p30) Passed!
+```
+
+#### 3. Visual & Timing Evidence
+- Mid-sweep NO-IDR hardware intra-refresh curtain (`18` frames after joining mid-stream with zero IDRs):
+  ![RK3588 VEPU580 GDR Mid-Sweep Recovery (No IDR)](../../hw/subprojects/2_wired_pluto_loopback/ir_gdr35_mid_sweep.jpg)
+- Completed NO-IDR hardware intra-refresh frame (`50` frames after joining, zero IDRs, 100% artifact-free `1920x1080` High Profile CABAC):
+  ![RK3588 VEPU580 GDR Full 1080p Recovery (No IDR)](../../hw/subprojects/2_wired_pluto_loopback/ir_gdr35_full_recovered.jpg)
+- Live post-`915.0 MHz` dual-Pluto RF frame captured during the `30 s` Step 2.2.6 benchmark (`rf_dual_pluto_1080p30_live_webcam.jpg` & `.webp`), also proving `boot_id` automatic browser reload on `127.0.0.1:8080`.
+
+#### 4. Reproducibility Command
+```bash
+python3 sw/subprojects/2_wired_pluto_loopback/benchmark_phase_2_2.py --mode live --duration 30 --cr 7/8 \
+  --json-out hw/subprojects/2_wired_pluto_loopback/phase_2_2_intra_refresh_benchmark.json
+```

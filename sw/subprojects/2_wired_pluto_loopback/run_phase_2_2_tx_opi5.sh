@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Project Gentoo LLWVS - Stage 2 Phase 2.2 (Steps 2.2.3 - 2.2.5)
+# run_phase_2_2_tx_opi5.sh: Low-Jitter Dedicated Half-Duplex 1080p30 915 MHz TX
+#                           (CR 7/8 = 3.225 Mbps TS, gop=60, 4.1 ms 16384 blocks)
+# ==============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MODE="recorded"
+DURATION=30
+CODE_RATE="7/8"
+CLIP_PATH="${SCRIPT_DIR}/samples/opi5_webcam_1080p30_5s_ref.ts"
+CLIP_DUR="5.009356"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --mode)      MODE="$2"; shift 2 ;;
+        --duration)  DURATION="$2"; shift 2 ;;
+        --cr)        CODE_RATE="$2"; shift 2 ;;
+        --clip-dur)  CLIP_DUR="$2"; shift 2 ;;
+        *) echo "[ERROR] Unknown arg: $1" >&2; exit 1 ;;
+    esac
+done
+
+cd "${SCRIPT_DIR}"
+
+# Fast 3ms USB URI discovery via lsusb (fallback to iio_info -s)
+URI=$(lsusb | awk '/0456:b673/ {printf "usb:%d.%d.5\n", int($2), int($4)}' | head -n 1 || true)
+if [[ -z "${URI}" ]]; then
+    URI=$(iio_info -s | grep -oE 'usb:[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+fi
+if [[ -z "${URI}" ]]; then
+    echo "[ERROR] No PlutoSDR found on Orange Pi 5 USB bus!" >&2
+    exit 1
+fi
+
+WIFI_IF="wlx4401bb08462e"
+WIFI_TX_START=0
+if [[ -r "/sys/class/net/${WIFI_IF}/statistics/tx_bytes" ]]; then
+    WIFI_TX_START=$(cat "/sys/class/net/${WIFI_IF}/statistics/tx_bytes")
+fi
+T_START=$(date +%s.%N)
+
+cleanup() {
+    pkill -P $$ >/dev/null 2>&1 || true
+}
+trap cleanup EXIT INT TERM
+
+if [[ "${MODE}" == "recorded" ]]; then
+    if [[ ! -s "${CLIP_PATH}" ]]; then
+        echo "[ERROR] Missing 1080p30 reference clip: ${CLIP_PATH}" >&2
+        exit 1
+    fi
+    taskset -c 4-7 python3 "${SCRIPT_DIR}/cbr_ts_pacer.py" \
+        --file "${CLIP_PATH}" \
+        --clip-duration "${CLIP_DUR}" \
+        --duration "${DURATION}" \
+        --pipe-bytes 32768 | \
+    taskset -c 4-7 "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx" \
+        -f 2 --cr "${CODE_RATE}" --rrc-rej 12 --agc --power -6 --s16 | \
+    taskset -c 4-7 "${SCRIPT_DIR}/pluto_fullduplex_io" \
+        -m tx -u "${URI}" -b 16384 -k 10 -p 131072 || true
+elif [[ "${MODE}" == "live" ]]; then
+    if [[ "${DURATION}" -gt 0 ]]; then
+        NUM_BUFS_ARG="num-buffers=$(( (DURATION + 2) * 30 ))"
+    else
+        NUM_BUFS_ARG=""
+    fi
+    # Step 2.2.6: Native RK3588 VEPU580 hardware Rolling Intra-Refresh (GDR)
+    # Eliminates periodic ~75 KB (186 ms) 1080p IDR spikes completely; every steady
+    # frame is ~7.4 KB (max ~10 KB = 25 ms < 33.3 ms wire time at CR 7/8)!
+    # fd=3 isolates raw NV12 from librga stdout version banners.
+    (gst-launch-1.0 -q \
+        v4l2src device=/dev/video0 ${NUM_BUFS_ARG} ! \
+        image/jpeg,width=1920,height=1080,framerate=30/1 ! \
+        mppjpegdec ! \
+        video/x-raw,format=NV12,width=1920,height=1080 ! \
+        fdsink fd=3 sync=false 3>&1 1>/dev/null 2>/dev/null) | \
+    taskset -c 4-7 "${SCRIPT_DIR}/opi5_mpp_ir_enc" \
+        --bps 1900000 --bps-max 2100000 --qp-min 26 --qp-max 48 \
+        --gop 35 --ir-rows 2 --hdr-interval 15 --roi-mode 0 2>/dev/null | \
+    taskset -c 4-7 python3 "${SCRIPT_DIR}/cbr_ts_pacer.py" \
+        --stdin \
+        --duration "${DURATION}" \
+        --max-buf-pkts 256 \
+        --pipe-bytes 8192 | \
+    taskset -c 4-7 "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx" \
+        -f 2 --cr "${CODE_RATE}" --rrc-rej 12 --agc --power -6 --s16 | \
+    taskset -c 4-7 "${SCRIPT_DIR}/pluto_fullduplex_io" \
+        -m tx -u "${URI}" -b 16384 -k 12 -p 131072 || true
+elif [[ "${MODE}" == "motion" ]]; then
+    if [[ "${DURATION}" -gt 0 ]]; then
+        NUM_BUFS_ARG="num-buffers=$(( (DURATION + 2) * 30 ))"
+    else
+        NUM_BUFS_ARG=""
+    fi
+    gst-launch-1.0 -q \
+        videotestsrc is-live=true pattern=ball ${NUM_BUFS_ARG} ! \
+        video/x-raw,format=I420,width=1280,height=720,framerate=30/1 ! \
+        clockoverlay valignment=top halignment=left time-format="%Y-%m-%d %H:%M:%S" \
+                     font-desc="Monospace Bold 30" shaded-background=true ! \
+        timeoverlay valignment=center halignment=center \
+                    font-desc="Monospace Bold 54" shaded-background=true ! \
+        x264enc threads=4 sliced-threads=true tune=zerolatency speed-preset=ultrafast \
+                bitrate=1850 key-int-max=45 vbv-buf-capacity=100 ! \
+        h264parse config-interval=1 ! \
+        mpegtsmux alignment=1 ! \
+        fdsink fd=1 sync=false 2>/dev/null | \
+    taskset -c 4-7 python3 "${SCRIPT_DIR}/cbr_ts_pacer.py" \
+        --stdin \
+        --duration "${DURATION}" \
+        --max-buf-pkts 256 \
+        --pipe-bytes 8192 | \
+    taskset -c 4-7 "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx" \
+        -f 2 --cr "${CODE_RATE}" --rrc-rej 12 --agc --power -6 --s16 | \
+    taskset -c 4-7 "${SCRIPT_DIR}/pluto_fullduplex_io" \
+        -m tx -u "${URI}" -b 16384 -k 10 -p 131072 || true
+else
+    echo "[ERROR] Invalid --mode '${MODE}'" >&2
+    exit 1
+fi
+
+T_END=$(date +%s.%N)
+WIFI_TX_END="${WIFI_TX_START}"
+if [[ -r "/sys/class/net/${WIFI_IF}/statistics/tx_bytes" ]]; then
+    WIFI_TX_END=$(cat "/sys/class/net/${WIFI_IF}/statistics/tx_bytes")
+fi
+
+LOAD1=$(awk '{print $1}' /proc/loadavg)
+SOC_TEMP_MC=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0)
+PLUTO_TEMP_MC=$(iio_attr -u "${URI}" -c ad9361-phy temp0 input 2>/dev/null | awk '{print $NF}' || echo 0)
+
+python3 - "${T_START}" "${T_END}" "${WIFI_TX_START}" "${WIFI_TX_END}" "${LOAD1}" "${SOC_TEMP_MC}" "${PLUTO_TEMP_MC}" "${URI}" << 'PYEOF'
+import json, sys
+t0, t1, w0, w1, load1, soc_mc, pluto_mc, uri = sys.argv[1:9]
+dt = max(0.001, float(t1) - float(t0))
+wifi_bytes = max(0, int(w1) - int(w0))
+wifi_kbps = (wifi_bytes * 8.0) / dt / 1000.0
+print("OPI5_FINAL_JSON=" + json.dumps({
+    "opi5_tx_uri": uri,
+    "tx_elapsed_s": round(dt, 3),
+    "wifi_tx_bytes_delta": wifi_bytes,
+    "wifi_tx_kbps": round(wifi_kbps, 2),
+    "rk3588_load1": float(load1),
+    "rk3588_temp_c": round(int(soc_mc) / 1000.0, 1),
+    "opi5_pluto_temp_c": round(int(pluto_mc) / 1000.0, 1),
+}))
+PYEOF

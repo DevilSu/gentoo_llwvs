@@ -1,17 +1,21 @@
 // ==============================================================================
-// Project Gentoo LLWVS - Stage 2 Phase 2.1
-// pluto_fullduplex_io.c: Low-Latency Single-Context Full-Duplex USB IIO Streamer
+// Project Gentoo LLWVS - Stage 2 (Phase 2.1 Full-Duplex & Phase 2.2 Half-Duplex)
+// pluto_fullduplex_io.c: Low-Latency USB IIO Streamer (TX / RX / Full-Duplex)
 //
-// Opens a single libiio USB context (e.g. usb:1.2.5) on the Orange Pi 5 so TX
-// (cf-ad9361-dds-core-lpc) and RX (cf-ad9361-lpc) run concurrently in two POSIX
-// threads without libusb interface contention, while calibrating kernel IIO ring
-// buffers (default: 2 blocks x 4096 samples) for ultra-low queueing latency.
+// Supports:
+//   -m fullduplex (default, Phase 2.1): Single-context concurrent TX + RX threads
+//   -m tx         (Phase 2.2 OPi5 TX):  Dedicated half-duplex TX DMA only
+//   -m rx         (Phase 2.2 PC RX):    Dedicated half-duplex RX DMA only
+//   -p bytes      (Optional):           Clamp stdin/stdout pipe size via F_SETPIPE_SZ
 //
 //   stdin  (fd 0) -> interleaved int16_t (I, Q) -> TX DMA (cf-ad9361-dds-core-lpc)
 //   stdout (fd 1) <- interleaved int16_t (I, Q) <- RX DMA (cf-ad9361-lpc)
 // ==============================================================================
 
+#define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
+#include <getopt.h>
 #include <iio.h>
 #include <pthread.h>
 #include <signal.h>
@@ -30,10 +34,17 @@ static void handle_sig(int sig) {
     g_stop = 1;
 }
 
+typedef enum {
+    IO_MODE_FULLDUPLEX = 0,
+    IO_MODE_TX_ONLY    = 1,
+    IO_MODE_RX_ONLY    = 2
+} io_mode_t;
+
 typedef struct {
     struct iio_buffer *tx_buf;
     struct iio_channel *tx_i;
     size_t buf_samples;
+    uint64_t max_tx_samples;
     uint64_t total_tx_samples;
 } tx_ctx_t;
 
@@ -49,6 +60,15 @@ static double monotonic_sec(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static void maybe_clamp_pipe(int fd, int pipe_bytes) {
+    if (pipe_bytes <= 0) return;
+#ifdef F_SETPIPE_SZ
+    (void)fcntl(fd, F_SETPIPE_SZ, pipe_bytes);
+#else
+    (void)fd;
+#endif
 }
 
 static size_t read_full(int fd, uint8_t *dst, size_t nbytes) {
@@ -100,6 +120,9 @@ static void *tx_worker(void *arg) {
             break;
         }
         t->total_tx_samples += t->buf_samples;
+        if (t->max_tx_samples > 0 && t->total_tx_samples >= t->max_tx_samples) {
+            break;
+        }
     }
     g_stop = 1;
     return NULL;
@@ -133,21 +156,71 @@ static void *rx_worker(void *arg) {
     return NULL;
 }
 
+static void print_usage(const char *prog) {
+    fprintf(stderr,
+            "Usage: %s [-m fullduplex|tx|rx] [-u uri] [-b buf_samples] [-k kernel_bufs] "
+            "[-s max_rx_samples] [-t max_tx_samples] [-p pipe_bytes]\n",
+            prog);
+}
+
 int main(int argc, char **argv) {
     const char *uri = "usb:1.2.5";
+    io_mode_t mode = IO_MODE_FULLDUPLEX;
+    const char *mode_str = "fullduplex";
     size_t buf_samples = 4096;
     unsigned int kbufs = 2;
     uint64_t max_rx_samples = 0;
+    uint64_t max_tx_samples = 0;
+    int pipe_bytes = 0;
+
+    static struct option long_opts[] = {
+        {"mode",       required_argument, 0, 'm'},
+        {"tx-only",    no_argument,       0, 'T'},
+        {"rx-only",    no_argument,       0, 'R'},
+        {"uri",        required_argument, 0, 'u'},
+        {"buf",        required_argument, 0, 'b'},
+        {"kbufs",      required_argument, 0, 'k'},
+        {"rx-samples", required_argument, 0, 's'},
+        {"tx-samples", required_argument, 0, 't'},
+        {"pipe-bytes", required_argument, 0, 'p'},
+        {"help",       no_argument,       0, 'h'},
+        {0, 0, 0, 0}
+    };
 
     int opt;
-    while ((opt = getopt(argc, argv, "u:b:k:s:h")) != -1) {
+    while ((opt = getopt_long(argc, argv, "m:TRu:b:k:s:t:p:h", long_opts, NULL)) != -1) {
         switch (opt) {
+            case 'm':
+                if (strcmp(optarg, "tx") == 0) {
+                    mode = IO_MODE_TX_ONLY;
+                    mode_str = "tx";
+                } else if (strcmp(optarg, "rx") == 0) {
+                    mode = IO_MODE_RX_ONLY;
+                    mode_str = "rx";
+                } else if (strcmp(optarg, "fullduplex") == 0) {
+                    mode = IO_MODE_FULLDUPLEX;
+                    mode_str = "fullduplex";
+                } else {
+                    fprintf(stderr, "[pluto_io] ERROR: Invalid mode '%s'\n", optarg);
+                    return 1;
+                }
+                break;
+            case 'T':
+                mode = IO_MODE_TX_ONLY;
+                mode_str = "tx";
+                break;
+            case 'R':
+                mode = IO_MODE_RX_ONLY;
+                mode_str = "rx";
+                break;
             case 'u': uri = optarg; break;
             case 'b': buf_samples = (size_t)strtoul(optarg, NULL, 10); break;
             case 'k': kbufs = (unsigned int)strtoul(optarg, NULL, 10); break;
             case 's': max_rx_samples = strtoull(optarg, NULL, 10); break;
+            case 't': max_tx_samples = strtoull(optarg, NULL, 10); break;
+            case 'p': pipe_bytes = atoi(optarg); break;
             default:
-                fprintf(stderr, "Usage: %s [-u uri] [-b buf_samples] [-k kernel_bufs] [-s max_rx_samples]\n", argv[0]);
+                print_usage(argv[0]);
                 return (opt == 'h') ? 0 : 1;
         }
     }
@@ -155,6 +228,9 @@ int main(int argc, char **argv) {
     signal(SIGINT, handle_sig);
     signal(SIGTERM, handle_sig);
     signal(SIGPIPE, SIG_IGN);
+
+    if (mode != IO_MODE_RX_ONLY) maybe_clamp_pipe(STDIN_FILENO, pipe_bytes);
+    if (mode != IO_MODE_TX_ONLY) maybe_clamp_pipe(STDOUT_FILENO, pipe_bytes);
 
     struct iio_context *ctx = iio_create_context_from_uri(uri);
     if (!ctx) {
@@ -164,80 +240,121 @@ int main(int argc, char **argv) {
     iio_context_set_timeout(ctx, 5000);
 
     struct iio_device *phy = iio_context_find_device(ctx, "ad9361-phy");
-    struct iio_device *tx_dev = iio_context_find_device(ctx, "cf-ad9361-dds-core-lpc");
-    struct iio_device *rx_dev = iio_context_find_device(ctx, "cf-ad9361-lpc");
-    if (!phy || !tx_dev || !rx_dev) {
-        fprintf(stderr, "[pluto_io] ERROR: Missing ad9361-phy / TX / RX IIO devices\n");
+    struct iio_device *tx_dev = (mode != IO_MODE_RX_ONLY) ? iio_context_find_device(ctx, "cf-ad9361-dds-core-lpc") : NULL;
+    struct iio_device *rx_dev = (mode != IO_MODE_TX_ONLY) ? iio_context_find_device(ctx, "cf-ad9361-lpc") : NULL;
+
+    if (!phy || (mode != IO_MODE_RX_ONLY && !tx_dev) || (mode != IO_MODE_TX_ONLY && !rx_dev)) {
+        fprintf(stderr, "[pluto_io] ERROR: Missing required IIO devices for mode=%s\n", mode_str);
         iio_context_destroy(ctx);
         return 1;
     }
 
-    // Disable all channels first, then enable strictly voltage0 (I) and voltage1 (Q)
-    unsigned int n_tx_ch = iio_device_get_channels_count(tx_dev);
-    for (unsigned int i = 0; i < n_tx_ch; i++) iio_channel_disable(iio_device_get_channel(tx_dev, i));
-    unsigned int n_rx_ch = iio_device_get_channels_count(rx_dev);
-    for (unsigned int i = 0; i < n_rx_ch; i++) iio_channel_disable(iio_device_get_channel(rx_dev, i));
+    struct iio_channel *tx_i = NULL, *tx_q = NULL;
+    struct iio_channel *rx_i = NULL, *rx_q = NULL;
+    struct iio_buffer *tx_buf = NULL, *rx_buf = NULL;
 
-    struct iio_channel *tx_i = iio_device_find_channel(tx_dev, "voltage0", true);
-    struct iio_channel *tx_q = iio_device_find_channel(tx_dev, "voltage1", true);
-    struct iio_channel *rx_i = iio_device_find_channel(rx_dev, "voltage0", false);
-    struct iio_channel *rx_q = iio_device_find_channel(rx_dev, "voltage1", false);
-    if (!tx_i || !tx_q || !rx_i || !rx_q) {
-        fprintf(stderr, "[pluto_io] ERROR: Failed to find voltage0/voltage1 channels\n");
-        iio_context_destroy(ctx);
-        return 1;
-    }
-    iio_channel_enable(tx_i);
-    iio_channel_enable(tx_q);
-    iio_channel_enable(rx_i);
-    iio_channel_enable(rx_q);
-
-    iio_device_set_kernel_buffers_count(tx_dev, kbufs);
-    iio_device_set_kernel_buffers_count(rx_dev, kbufs);
-
-    struct iio_buffer *tx_buf = iio_device_create_buffer(tx_dev, buf_samples, false);
-    struct iio_buffer *rx_buf = iio_device_create_buffer(rx_dev, buf_samples, false);
-    if (!tx_buf || !rx_buf) {
-        fprintf(stderr, "[pluto_io] ERROR: Failed to allocate TX/RX IIO buffers (%zu samples)\n", buf_samples);
-        if (tx_buf) iio_buffer_destroy(tx_buf);
-        if (rx_buf) iio_buffer_destroy(rx_buf);
-        iio_context_destroy(ctx);
-        return 1;
+    if (tx_dev) {
+        unsigned int n_tx_ch = iio_device_get_channels_count(tx_dev);
+        for (unsigned int i = 0; i < n_tx_ch; i++) iio_channel_disable(iio_device_get_channel(tx_dev, i));
+        tx_i = iio_device_find_channel(tx_dev, "voltage0", true);
+        tx_q = iio_device_find_channel(tx_dev, "voltage1", true);
+        if (!tx_i || !tx_q) {
+            fprintf(stderr, "[pluto_io] ERROR: Missing TX voltage0/voltage1\n");
+            iio_context_destroy(ctx);
+            return 1;
+        }
+        iio_channel_enable(tx_i);
+        iio_channel_enable(tx_q);
+        iio_device_set_kernel_buffers_count(tx_dev, kbufs);
+        tx_buf = iio_device_create_buffer(tx_dev, buf_samples, false);
+        if (!tx_buf) {
+            fprintf(stderr, "[pluto_io] ERROR: Failed to allocate TX IIO buffer (%zu samples)\n", buf_samples);
+            iio_context_destroy(ctx);
+            return 1;
+        }
     }
 
-    tx_ctx_t tx_state = { .tx_buf = tx_buf, .tx_i = tx_i, .buf_samples = buf_samples, .total_tx_samples = 0 };
-    rx_ctx_t rx_state = { .rx_buf = rx_buf, .rx_i = rx_i, .buf_samples = buf_samples, .max_rx_samples = max_rx_samples, .total_rx_samples = 0 };
+    if (rx_dev) {
+        unsigned int n_rx_ch = iio_device_get_channels_count(rx_dev);
+        for (unsigned int i = 0; i < n_rx_ch; i++) iio_channel_disable(iio_device_get_channel(rx_dev, i));
+        rx_i = iio_device_find_channel(rx_dev, "voltage0", false);
+        rx_q = iio_device_find_channel(rx_dev, "voltage1", false);
+        if (!rx_i || !rx_q) {
+            fprintf(stderr, "[pluto_io] ERROR: Missing RX voltage0/voltage1\n");
+            if (tx_buf) iio_buffer_destroy(tx_buf);
+            iio_context_destroy(ctx);
+            return 1;
+        }
+        iio_channel_enable(rx_i);
+        iio_channel_enable(rx_q);
+        iio_device_set_kernel_buffers_count(rx_dev, kbufs);
+        rx_buf = iio_device_create_buffer(rx_dev, buf_samples, false);
+        if (!rx_buf) {
+            fprintf(stderr, "[pluto_io] ERROR: Failed to allocate RX IIO buffer (%zu samples)\n", buf_samples);
+            if (tx_buf) iio_buffer_destroy(tx_buf);
+            iio_context_destroy(ctx);
+            return 1;
+        }
+    }
+
+    tx_ctx_t tx_state = {
+        .tx_buf = tx_buf,
+        .tx_i = tx_i,
+        .buf_samples = buf_samples,
+        .max_tx_samples = max_tx_samples,
+        .total_tx_samples = 0
+    };
+    rx_ctx_t rx_state = {
+        .rx_buf = rx_buf,
+        .rx_i = rx_i,
+        .buf_samples = buf_samples,
+        .max_rx_samples = max_rx_samples,
+        .total_rx_samples = 0
+    };
 
     double t_start = monotonic_sec();
-    pthread_t th_tx, th_rx;
-    pthread_create(&th_tx, NULL, tx_worker, &tx_state);
-    pthread_create(&th_rx, NULL, rx_worker, &rx_state);
 
-    pthread_join(th_rx, NULL);
-    double elapsed = monotonic_sec() - t_start;
-    g_stop = 1;
-
-    char rssi_buf[64] = "N/A";
-    struct iio_channel *phy_rx0 = iio_device_find_channel(phy, "voltage0", false);
-    if (phy_rx0) {
-        iio_channel_attr_read(phy_rx0, "rssi", rssi_buf, sizeof(rssi_buf));
+    if (mode == IO_MODE_TX_ONLY) {
+        tx_worker(&tx_state);
+    } else if (mode == IO_MODE_RX_ONLY) {
+        rx_worker(&rx_state);
+    } else {
+        pthread_t th_tx, th_rx;
+        pthread_create(&th_tx, NULL, tx_worker, &tx_state);
+        pthread_create(&th_rx, NULL, rx_worker, &rx_state);
+        pthread_join(th_rx, NULL);
+        g_stop = 1;
+        iio_buffer_cancel(tx_buf);
+        pthread_join(th_tx, NULL);
     }
 
-    iio_buffer_cancel(tx_buf);
-    pthread_join(th_tx, NULL);
+    double elapsed = monotonic_sec() - t_start;
+
+    char rssi_buf[64] = "N/A";
+    if (mode != IO_MODE_TX_ONLY) {
+        struct iio_channel *phy_rx0 = iio_device_find_channel(phy, "voltage0", false);
+        if (phy_rx0) {
+            iio_channel_attr_read(phy_rx0, "rssi", rssi_buf, sizeof(rssi_buf));
+        }
+    }
+
+    double tx_msps = (elapsed > 0.0) ? ((double)tx_state.total_tx_samples / elapsed / 1e6) : 0.0;
+    double rx_msps = (elapsed > 0.0) ? ((double)rx_state.total_rx_samples / elapsed / 1e6) : 0.0;
 
     fprintf(stderr,
-            "[pluto_io] DONE elapsed=%.3fs tx_samples=%llu rx_samples=%llu rx_msps=%.3f rssi=\"%s\" kbufs=%u buf=%zu\n",
+            "[pluto_io] DONE mode=%s elapsed=%.3fs tx_samples=%llu tx_msps=%.3f rx_samples=%llu rx_msps=%.3f rssi=\"%s\" kbufs=%u buf=%zu\n",
+            mode_str,
             elapsed,
             (unsigned long long)tx_state.total_tx_samples,
+            tx_msps,
             (unsigned long long)rx_state.total_rx_samples,
-            (elapsed > 0.0) ? ((double)rx_state.total_rx_samples / elapsed / 1e6) : 0.0,
+            rx_msps,
             rssi_buf,
             kbufs,
             buf_samples);
 
-    iio_buffer_destroy(rx_buf);
-    iio_buffer_destroy(tx_buf);
+    if (rx_buf) iio_buffer_destroy(rx_buf);
+    if (tx_buf) iio_buffer_destroy(tx_buf);
     iio_context_destroy(ctx);
     return 0;
 }

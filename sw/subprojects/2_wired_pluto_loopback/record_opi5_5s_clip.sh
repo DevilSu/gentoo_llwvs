@@ -17,8 +17,30 @@ REMOTE_DIR="${REMOTE_DIR:-/home/orangepi/Desktop/projects/gentoo_llwvs/2_wired_p
 
 LOCAL_SAMPLES_DIR="${SCRIPT_DIR}/samples"
 LOCAL_HW_DIR="${REPO_ROOT}/hw/subprojects/2_wired_pluto_loopback"
-CLIP_NAME="opi5_webcam_5s_ref.ts"
-FRAME_JPG="${LOCAL_HW_DIR}/opi5_webcam_5s_frame.jpg"
+
+WIDTH="${WIDTH:-1280}"
+HEIGHT="${HEIGHT:-720}"
+FPS="${FPS:-30}"
+BPS="${BPS:-750000}"
+BPS_MAX="${BPS_MAX:-800000}"
+QP_INIT="${QP_INIT:-32}"
+QP_MIN="${QP_MIN:-22}"
+QP_MAX="${QP_MAX:-48}"
+CLIP_NAME="${CLIP_NAME:-opi5_webcam_5s_ref.ts}"
+FRAME_JPG="${FRAME_JPG:-${LOCAL_HW_DIR}/opi5_webcam_5s_frame.jpg}"
+
+if [[ "${1:-}" == "--1080p30" ]]; then
+    WIDTH=1920
+    HEIGHT=1080
+    FPS=30
+    BPS=2050000
+    BPS_MAX=2200000
+    QP_INIT=30
+    QP_MIN=20
+    QP_MAX=46
+    CLIP_NAME="opi5_webcam_1080p30_5s_ref.ts"
+    FRAME_JPG="${LOCAL_HW_DIR}/opi5_webcam_1080p30_5s_frame.jpg"
+fi
 
 SSH_OPTS=(-F /dev/null -o "BatchMode=yes" -o "StrictHostKeyChecking=no" -o "ConnectTimeout=5" -p "${OPI5_PORT}")
 
@@ -40,14 +62,14 @@ ssh "${SSH_OPTS[@]}" "${OPI5_USER}@${OPI5_HOST}" "
     v4l2-ctl --list-devices | head -n 6
     iio_info -s | grep PlutoSDR
 
-    echo '=== [2/3] RECORDING 5.0-SECOND (150 FRAMES @ 720p30) MPP H.264 CLIP ==='
+    echo '=== [2/3] RECORDING 5.0-SECOND (150 FRAMES @ ${WIDTH}x${HEIGHT}p${FPS}) MPP H.264 CLIP ==='
     rm -f '${REMOTE_DIR}/samples/${CLIP_NAME}'
     START_TS=\$(date +%s.%N)
     gst-launch-1.0 -e -q \
         v4l2src device=/dev/video0 num-buffers=150 ! \
-        image/jpeg,width=1280,height=720,framerate=30/1 ! \
+        image/jpeg,width=${WIDTH},height=${HEIGHT},framerate=${FPS}/1 ! \
         mppjpegdec ! \
-        mpph264enc bps=750000 bps-max=800000 qp-init=32 qp-min=22 qp-max=48 gop=15 rc-mode=cbr profile=baseline header-mode=each-idr ! \
+        mpph264enc bps=${BPS} bps-max=${BPS_MAX} qp-init=${QP_INIT} qp-min=${QP_MIN} qp-max=${QP_MAX} gop=15 rc-mode=cbr profile=baseline header-mode=each-idr ! \
         h264parse config-interval=1 ! \
         mpegtsmux alignment=7 ! \
         filesink location='${REMOTE_DIR}/samples/${CLIP_NAME}'
