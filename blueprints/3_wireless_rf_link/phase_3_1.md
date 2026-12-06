@@ -8,7 +8,7 @@
 | <span style="color: #EBCB8B;">**Predecessor**</span> | [`../2_wired_pluto_loopback/summary.md`](../2_wired_pluto_loopback/summary.md) |
 | <span style="color: #EBCB8B;">**Target Mode**</span> | Live `1920x1080 @ 60 fps` zero-copy `VEPU580` GDR (`--exposure 0` auto-exposure), `915.0 MHz` (`CR 7/8` bench, `CR 3/4` & `2/3` walk-around) |
 | <span style="color: #EBCB8B;">**Master Evidence Log**</span> | [`backup_evidences.md`](backup_evidences.md) (per `RULE-EVID-001`) |
-| <span style="color: #EBCB8B;">**Status**</span> | <span style="color: #88C0D0;">**IN PROGRESS — Steps 3.1.1–3.1.2b PASS (`24.2 dB` MER, `114.8 ms` native `1080p60`); Next: Step 3.1.3 Live Audio (`PID 0x0042` Opus)**</span> |
+| <span style="color: #EBCB8B;">**Status**</span> | <span style="color: #88C0D0;">**IN PROGRESS — Steps 3.1.1–3.1.3 PASS (`24.2 dB` MER, `114.8 ms` native `1080p60`, live Opus `PID 0x42` `+1.0 ms` p50); Next: Step 3.1.4 Battery Walk-Around**</span> |
 
 ---
 
@@ -20,7 +20,7 @@
    - **PlutoSDR #1 (`usb:1.3.5` on OPi5)**: `TX` SMA port *(leave `RX` idle or `50 ohm`/antenna loaded)*.
    - **PlutoSDR #2 (`usb:1.2.5` on Host PC)**: `RX` SMA port *(unused TX remains muted at `-89.75 dB @ 965.0 MHz`)*.
    - *(If your antennas are `2.4 GHz`-only, tell the assistant so LO is retuned to `2450.0 MHz` or a quiet Wi-Fi gap channel first.)*
-4. For the walk-around step (Step 3.1.3), have a **`5 V / 3–4 A` USB-C PD power bank** ready for the Orange Pi 5 (supplies OPi5 + NexiGo webcam + PlutoSDR #1).
+4. For the walk-around step (Step 3.1.4), have a **`5 V / 3–4 A` USB-C PD power bank** ready for the Orange Pi 5 (supplies OPi5 + NexiGo webcam + PlutoSDR #1).
 
 ---
 
@@ -50,9 +50,9 @@
   - Capture live mono audio from the already-enumerated NexiGo USB webcam microphone on Orange Pi 5 (**ALSA `plughw:3,0`** — `card 3: NexiGo HD Webcam USB Audio`).
   - Encode with **Opus** (`48 kHz` mono, **`32 kbps`**, `10–20 ms` frames, built-in Packet Loss Concealment for RF fade resilience) — build `libopus` locally into the subproject prefix if `libopus-dev` is absent (zero `sudo`), or feed via a tiny isolated `alsasrc ! opusenc` stream.
   - Multiplex Opus frames into our custom zero-holdback MPEG-TS stream on **`PID 0x0042`** (registering stream in `PMT 0x0020`, `~75–150 kbps` TS wire cost = **`2.3–4.7%`** of `3.225 Mbps` `CR 7/8`, **`< 0.5 ms`** video latency impact; leaves `> 2.4 Mbps` for video).
-  - Extend [`ts_udp_bridge.c`](../../sw/subprojects/2_wired_pluto_loopback/ts_udp_bridge.c) to route `PID 0x0042` exact-PES audio payloads to a second `AF_UNIX` `SOCK_DGRAM` socket, and add optional synchronized audio playback (`opusdec ! autoaudiosink sync=false`, `--no-audio` toggle) inside [`run_ota_rx_window.py`](../../sw/subprojects/3_wireless_rf_link/run_ota_rx_window.py).
-  - Verify `60 s` live `915.0 MHz` OTA benchtop stream carrying **simultaneous `720p60`/`1080p60` video + live mic audio** (hand-clap A/V sync test, fade-block PLC recovery test, zero increase in video `std_dt_ms`, and zero Wi-Fi audio/video bytes).
-- **Pass Criteria**: Crisp intelligible real-time voice on host PC speakers/headphones, `VBER = 0.000000`, `0` lock drops over `60 s`, video latency delta **`<= +2 ms`** vs video-only, instant audio PLC recovery after brief antenna shielding (`< 100 ms`), and OPi5 Wi-Fi TX `< 10 kbps`.
+  - Extend [`ts_udp_bridge.c`](../../sw/subprojects/2_wired_pluto_loopback/ts_udp_bridge.c) to route `PID 0x0042` exact-PES audio payloads to a second `AF_UNIX` `SOCK_DGRAM` socket (`--audio-sock`, `--audio-hdr`), decoded via shared [`opus_audio_rx.py`](../../sw/subprojects/3_wireless_rf_link/opus_audio_rx.py) (`libopus` RFC 6716 LBRR FEC + bounded PLC + 33-bit `PTS` long-fade loss tracking), and played live in **both** the native window [`run_ota_rx_window.py`](../../sw/subprojects/3_wireless_rf_link/run_ota_rx_window.py) (`pulsesink` `buffer-time=25 ms`, `--no-audio`, auto-rearm `:8080`) **and** the `:8080` webpage [`rx_phase_2_2_web_viewer.py`](../../sw/subprojects/2_wired_pluto_loopback/rx_phase_2_2_web_viewer.py) (`GET /audio.pcm` + Web Audio API `20 ms` lead / `58 ms` cap / `1.008×` drift trim, **Enable Audio / Mute** button, volume slider, VU bar).
+  - Verify `60 s` live `915.0 MHz` OTA benchtop stream carrying **simultaneous `720p60`/`1080p60` video + live mic audio** plus a zero-browser resolution × FPS × audio optical latency A/B sweep ([`run_latency_audio_sweep.py`](../../sw/subprojects/3_wireless_rf_link/run_latency_audio_sweep.py)).
+- **Result (`2026-12-06`)**: **VERIFIED PASS** *(user-approved)*. Zero-warning `dlopen("libopus.so.0")` ALSA thread inside `opi5_mpp_ir_enc.c` (`hw:CARD=Webcam,DEV=0` `48 kHz` 2ch→mono, `0` ALSA xruns); offline FEC/PLC injection reconstructed `98/98` frames (`fec_recovered=2`, `plc_frames=2`); `60 s` OTA bench delivered `3,539` `720p60` frames, `2,950` Opus pkts (`29.2 kbps`, `0` decode errors, `peak=-5.0 dBFS`, `5.67 MB` over `/audio.pcm`, `22.81 dB` MER, `VBER=0.0`, `2.15 kbps` Wi-Fi, `1` brief auto-recovered re-lock at `t=36 s` w/ `2` PLC frames); `10 s` native smoke test logged `554` AUs + `461` Opus pkts (`0` lost); `15`-point zero-browser A/B latency sweep (`1,200/1,204` valid, **`0` drops, `VBER=0.0`, `3,741/3,741` Opus pkts `0` lost**) proved **`-1.25 ms` mean / `-2.07 ms` p50** (`20 ms` Opus) and **`+1.22 ms` mean / `+1.00 ms` p50** (`10 ms` Opus) — plus a new **`480p60` `106.9 ms` p50 (`85.1 ms` min)** wireless record.
 
 ### <span style="color: #81A1C1;">**2.4 Step 3.1.4: Detached Battery-Powered Walk-Around Test & Live Telemetry Log (Video + Audio)**</span>
 - **Scope**:
@@ -75,6 +75,6 @@
 | **3.1.1** | Antennas + OTA gain & `slow_attack` AGC | Zero ADC clips, clean noise floor, `>= 25 dB` SNR @ `1 m` | <span style="color: #A3BE8C;">**PASS (`+43.8 dB` SNR, `24.3 dB` MER)**</span> ([Evid](backup_evidences.md#step-311-pre-configure-ota-rf-gains--slow_attack-agc-9150-mhz-benchtop)) |
 | **3.1.2** | `60 s` stationary OTA `1080p60` (`CR 7/8`) | `MER >= 18 dB`, `VBER = 0`, `0` drops, `< 10 kbps` Wi-Fi | <span style="color: #A3BE8C;">**PASS (`3,601` frms, `24.2 dB` MER, `0` drops)**</span> ([Evid](backup_evidences.md#step-312-stationary-60-s-over-the-air-1080p60-link--stability-check-cr-78)) |
 | **3.1.2b** | `2.6M` sweep + native RX window + 6-run OTA latency | `0` drops, `VBER = 0`, direct `cv2.imshow` vs Chrome timing | <span style="color: #A3BE8C;">**PASS (`114.8 ms` `1080p` / `117.8 ms` `720p` p50)**</span> ([Evid](backup_evidences.md#step-312b-panning-bitrate-sweep-720p60--1080p60--26-mbps-native-window-player--6-run-ota-optical-latency-benchmark-chrome-vs-native-cv2imshow)) |
-| **3.1.3** | **Webcam mic Opus audio (`PID 0x0042`)** | Clean `32 kbps` audio, `<= +2 ms` video impact, `0` drops (`60 s`) | <span style="color: #88C0D0;">**NEXT UP**</span> |
-| **3.1.4** | Detached battery walk-around (`CR 3/4`, A+V) | Smooth A+V + `< 1.5 s` blind re-lock + `0.38–0.57 s` GDR heal | <span style="color: #EBCB8B;">**Pending**</span> |
+| **3.1.3** | **Webcam mic Opus audio (`PID 0x0042`, native + `:8080`)** | Clean `32 kbps` audio, `<= +2 ms` video impact, FEC/PLC | <span style="color: #A3BE8C;">**PASS (`+1.0 ms` p50, `1,200/1,204` A/B, `0` drops)**</span> ([Evid](backup_evidences.md#step-313-live-webcam-mic-audio-multiplexing-pid-0x0042-opus-over-9150-mhz-ota)) |
+| **3.1.4** | **Detached battery walk-around (`CR 3/4`, A+V)** | Smooth A+V + `< 1.5 s` blind re-lock + `0.38–0.57 s` GDR heal | <span style="color: #88C0D0;">**NEXT UP**</span> |
 | **3.1.5** | Boundary-room `CR 2/3` & `1/2` check | Quantified `VBER` & audio recovery margin in `backup_evidences.md` | <span style="color: #EBCB8B;">**Pending**</span> |

@@ -17,10 +17,13 @@
 //   5. Outputs zero-holdback exact-PES_packet_length MPEG-TS (PID 0x0041) with
 //      PAT (0x0000) / PMT (0x0020) directly to stdout (or --raw Annex-B).
 // ==============================================================================
+#include <alsa/asoundlib.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/videodev2.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -162,6 +165,9 @@ typedef struct {
     uint8_t cc_pat;
     uint8_t cc_pmt;
     uint8_t cc_vid;
+    uint8_t cc_aud;
+    int has_audio;
+    pthread_mutex_t write_lock;
     uint8_t *tx_buf;
     size_t tx_cap;
 } TsMux;
@@ -185,26 +191,375 @@ static void ts_append_pat_pmt(TsMux *m, uint8_t **dst) {
     p[19] = (uint8_t)(crc >> 8);  p[20] = (uint8_t)(crc);
     *dst += 188;
 
-    // PMT (PID 0x0020) -> H.264 (0x1B) on PID 0x0041
+    // PMT (PID 0x0020) -> H.264 (0x1B) on PID 0x0041 [+ optional Opus (0x06) on PID 0x0042]
     p = *dst;
     memset(p, 0xFF, 188);
     p[0] = 0x47; p[1] = 0x40; p[2] = 0x20; p[3] = (uint8_t)(0x10 | (m->cc_pmt++ & 0x0F));
     p[4] = 0x00; // pointer_field
-    uint8_t pmt_sec[17] = {
-        0x02, 0xB0, 0x12, // table_id=2, section_length=18
-        0x00, 0x01,       // program_number=1
-        0xC1, 0x00, 0x00, // version=0, current=1, sec=0, last=0
-        0xE0, 0x41,       // PCR_PID=0x0041
-        0xF0, 0x00,       // program_info_length=0
-        0x1B,             // stream_type = H.264 / AVC
-        0xE0, 0x41,       // elementary_PID = 0x0041
-        0xF0, 0x00        // ES_info_length = 0
-    };
-    memcpy(p + 5, pmt_sec, 17);
-    crc = mpeg_crc32(pmt_sec, 17);
-    p[22] = (uint8_t)(crc >> 24); p[23] = (uint8_t)(crc >> 16);
-    p[24] = (uint8_t)(crc >> 8);  p[25] = (uint8_t)(crc);
+    if (m->has_audio) {
+        uint8_t pmt_sec[28] = {
+            0x02, 0xB0, 0x1D, // table_id=2, section_length=29 (9 + 5 + 11 + 4 CRC)
+            0x00, 0x01,       // program_number=1
+            0xC1, 0x00, 0x00, // version=0, current=1, sec=0, last=0
+            0xE0, 0x41,       // PCR_PID=0x0041
+            0xF0, 0x00,       // program_info_length=0
+            0x1B,             // stream_type = H.264 / AVC
+            0xE0, 0x41,       // elementary_PID = 0x0041
+            0xF0, 0x00,       // ES_info_length = 0
+            0x06,             // stream_type = MPEG-2 Private Data (Opus)
+            0xE0, 0x42,       // elementary_PID = 0x0042
+            0xF0, 0x06,       // ES_info_length = 6
+            0x05, 0x04, 'O', 'p', 'u', 's' // registration_descriptor("Opus")
+        };
+        memcpy(p + 5, pmt_sec, sizeof(pmt_sec));
+        crc = mpeg_crc32(pmt_sec, sizeof(pmt_sec));
+        p[33] = (uint8_t)(crc >> 24); p[34] = (uint8_t)(crc >> 16);
+        p[35] = (uint8_t)(crc >> 8);  p[36] = (uint8_t)(crc);
+    } else {
+        uint8_t pmt_sec[17] = {
+            0x02, 0xB0, 0x12, // table_id=2, section_length=18
+            0x00, 0x01,       // program_number=1
+            0xC1, 0x00, 0x00, // version=0, current=1, sec=0, last=0
+            0xE0, 0x41,       // PCR_PID=0x0041
+            0xF0, 0x00,       // program_info_length=0
+            0x1B,             // stream_type = H.264 / AVC
+            0xE0, 0x41,       // elementary_PID = 0x0041
+            0xF0, 0x00        // ES_info_length = 0
+        };
+        memcpy(p + 5, pmt_sec, sizeof(pmt_sec));
+        crc = mpeg_crc32(pmt_sec, sizeof(pmt_sec));
+        p[22] = (uint8_t)(crc >> 24); p[23] = (uint8_t)(crc >> 16);
+        p[24] = (uint8_t)(crc >> 8);  p[25] = (uint8_t)(crc);
+    }
     *dst += 188;
+}
+
+static int ts_emit_audio(TsMux *m, int out_fd, const uint8_t *opus, size_t opus_len,
+                         uint64_t pts90k) {
+    if (opus_len == 0 || opus_len > 1400) return 0;
+    uint8_t pes_hdr[14];
+    pes_hdr[0] = 0x00; pes_hdr[1] = 0x00; pes_hdr[2] = 0x01; pes_hdr[3] = 0xBD; // private_stream_1
+    size_t pes_len = opus_len + 8;
+    pes_hdr[4] = (uint8_t)((pes_len >> 8) & 0xFF);
+    pes_hdr[5] = (uint8_t)(pes_len & 0xFF);
+    pes_hdr[6] = 0x80; // MPEG-2 PES
+    pes_hdr[7] = 0x80; // PTS present
+    pes_hdr[8] = 0x05; // PES_header_data_length = 5
+    pes_hdr[9]  = (uint8_t)(0x21 | (((pts90k >> 30) & 0x07) << 1));
+    pes_hdr[10] = (uint8_t)((pts90k >> 22) & 0xFF);
+    pes_hdr[11] = (uint8_t)(0x01 | (((pts90k >> 15) & 0x7F) << 1));
+    pes_hdr[12] = (uint8_t)((pts90k >> 7) & 0xFF);
+    pes_hdr[13] = (uint8_t)(0x01 | ((pts90k & 0x7F) << 1));
+
+    uint8_t pkts[188 * 10];
+    uint8_t *dst = pkts;
+    size_t total_pes = sizeof(pes_hdr) + opus_len;
+    size_t offset = 0;
+    int first = 1;
+    while (offset < total_pes) {
+        size_t remain = total_pes - offset;
+        uint8_t *p = dst;
+        p[0] = 0x47;
+        p[1] = (uint8_t)((first ? 0x40 : 0x00) | 0x00); // PUSI + PID hi (0x0042)
+        p[2] = 0x42;
+        uint8_t cc = m->cc_aud++ & 0x0F;
+
+        size_t pay_off = 4;
+        size_t take = 184;
+        if (remain < 184) {
+            size_t stuff = 184 - remain;
+            p[3] = (uint8_t)(0x30 | cc);
+            if (stuff == 1) {
+                p[4] = 0x00;
+            } else {
+                p[4] = (uint8_t)(stuff - 1);
+                p[5] = 0x00;
+                if (stuff > 2) memset(p + 6, 0xFF, stuff - 2);
+            }
+            pay_off = 4 + stuff;
+            take = remain;
+        } else {
+            p[3] = (uint8_t)(0x10 | cc);
+        }
+
+        size_t copied = 0;
+        if (offset < sizeof(pes_hdr)) {
+            size_t h_avail = sizeof(pes_hdr) - offset;
+            size_t h_take = (h_avail < take) ? h_avail : take;
+            memcpy(p + pay_off, pes_hdr + offset, h_take);
+            copied += h_take;
+            offset += h_take;
+        }
+        if (copied < take) {
+            size_t a_off = offset - sizeof(pes_hdr);
+            size_t a_take = take - copied;
+            memcpy(p + pay_off + copied, opus + a_off, a_take);
+            offset += a_take;
+        }
+        dst += 188;
+        first = 0;
+    }
+
+    pthread_mutex_lock(&m->write_lock);
+    int rc = write_full(out_fd, pkts, (size_t)(dst - pkts));
+    pthread_mutex_unlock(&m->write_lock);
+    return rc;
+}
+
+// ==============================================================================
+// Optional Live ALSA -> libopus (dlopen) -> MPEG-TS PID 0x0042 Capture Thread
+// Zero extra compile-time dev headers beyond libasound + libdl; works with stock
+// system libopus.so.0 (RFC 6716 stable C ABI).
+// ==============================================================================
+typedef struct OpusEncoder OpusEncoder;
+typedef OpusEncoder *(*fn_opus_enc_create)(int32_t fs, int channels, int application, int *error);
+typedef int (*fn_opus_enc_ctl)(OpusEncoder *st, int request, ...);
+typedef int32_t (*fn_opus_encode)(OpusEncoder *st, const int16_t *pcm, int frame_size,
+                                  unsigned char *data, int32_t max_data_bytes);
+typedef void (*fn_opus_enc_destroy)(OpusEncoder *st);
+typedef const char *(*fn_opus_get_version)(void);
+
+#define OPUS_APP_VOIP                2048
+#define OPUS_APP_RESTRICTED_LOWDELAY 2051
+#define OPUS_CTL_SET_BITRATE         4002
+#define OPUS_CTL_GET_BITRATE         4003
+#define OPUS_CTL_SET_VBR             4006
+#define OPUS_CTL_SET_COMPLEXITY      4010
+#define OPUS_CTL_SET_INBAND_FEC      4012
+#define OPUS_CTL_SET_LOSS_PERC       4014
+#define OPUS_CTL_SET_DTX             4016
+#define OPUS_CTL_SET_SIGNAL          4024
+#define OPUS_SIG_VOICE               3001
+
+typedef struct {
+    const char *dev_arg;
+    int bps;
+    int frame_ms;
+    int out_fd;
+    double t0_ms;
+    TsMux *mux;
+    int started;
+    void *dl_opus;
+    fn_opus_enc_create enc_create;
+    fn_opus_enc_ctl enc_ctl;
+    fn_opus_encode encode;
+    fn_opus_enc_destroy enc_destroy;
+    fn_opus_get_version get_version;
+    snd_pcm_t *pcm;
+    OpusEncoder *enc;
+    unsigned int rate;
+    unsigned int channels;
+    int frame_samples;
+    int max_pkt_bytes;
+    uint64_t pkts_sent;
+    uint64_t bytes_sent;
+    uint64_t xruns;
+    pthread_t thr;
+} AudioCtx;
+
+static int audio_init(AudioCtx *a, const char *dev_arg, int bps, int frame_ms,
+                      int out_fd, double t0_ms, TsMux *mux) {
+    memset(a, 0, sizeof(*a));
+    a->dev_arg = dev_arg;
+    a->bps = bps > 0 ? bps : 32000;
+    a->frame_ms = (frame_ms == 5 || frame_ms == 10 || frame_ms == 20 || frame_ms == 40 || frame_ms == 60)
+                      ? frame_ms : 20;
+    a->out_fd = out_fd;
+    a->t0_ms = t0_ms;
+    a->mux = mux;
+
+    a->dl_opus = dlopen("libopus.so.0", RTLD_NOW);
+    if (!a->dl_opus) {
+        fprintf(stderr, "[audio] WARN: dlopen(libopus.so.0) failed: %s (continuing video-only)\n", dlerror());
+        return -1;
+    }
+    a->enc_create  = (fn_opus_enc_create)dlsym(a->dl_opus, "opus_encoder_create");
+    a->enc_ctl     = (fn_opus_enc_ctl)dlsym(a->dl_opus, "opus_encoder_ctl");
+    a->encode      = (fn_opus_encode)dlsym(a->dl_opus, "opus_encode");
+    a->enc_destroy = (fn_opus_enc_destroy)dlsym(a->dl_opus, "opus_encoder_destroy");
+    a->get_version = (fn_opus_get_version)dlsym(a->dl_opus, "opus_get_version_string");
+    if (!a->enc_create || !a->enc_ctl || !a->encode || !a->enc_destroy) {
+        fprintf(stderr, "[audio] WARN: missing libopus symbols (continuing video-only)\n");
+        dlclose(a->dl_opus);
+        a->dl_opus = NULL;
+        return -1;
+    }
+
+    const char *candidates[4];
+    int n_cand = 0;
+    if (!strcmp(dev_arg, "auto")) {
+        candidates[n_cand++] = "hw:CARD=Webcam,DEV=0";
+        candidates[n_cand++] = "plughw:CARD=Webcam,DEV=0";
+        candidates[n_cand++] = "plughw:3,0";
+    } else {
+        candidates[n_cand++] = dev_arg;
+    }
+
+    const char *opened_dev = NULL;
+    int rc = -1;
+    for (int i = 0; i < n_cand; i++) {
+        rc = snd_pcm_open(&a->pcm, candidates[i], SND_PCM_STREAM_CAPTURE, 0);
+        if (rc == 0) {
+            opened_dev = candidates[i];
+            break;
+        }
+    }
+    if (rc < 0 || !a->pcm) {
+        fprintf(stderr, "[audio] WARN: snd_pcm_open(%s) failed: %s (continuing video-only)\n",
+                dev_arg, snd_strerror(rc));
+        dlclose(a->dl_opus);
+        a->dl_opus = NULL;
+        return -1;
+    }
+
+    snd_pcm_hw_params_t *hw = NULL;
+    snd_pcm_hw_params_alloca(&hw);
+    snd_pcm_hw_params_any(a->pcm, hw);
+    if (snd_pcm_hw_params_set_access(a->pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) < 0 ||
+        snd_pcm_hw_params_set_format(a->pcm, hw, SND_PCM_FORMAT_S16_LE) < 0) {
+        fprintf(stderr, "[audio] WARN: ALSA format S16_LE unsupported on %s\n", opened_dev);
+        goto fail_pcm;
+    }
+    a->rate = 48000;
+    if (snd_pcm_hw_params_set_rate_near(a->pcm, hw, &a->rate, NULL) < 0) {
+        fprintf(stderr, "[audio] WARN: ALSA rate 48000 unsupported on %s\n", opened_dev);
+        goto fail_pcm;
+    }
+    if (a->rate != 48000 && a->rate != 24000 && a->rate != 16000 && a->rate != 12000 && a->rate != 8000) {
+        fprintf(stderr, "[audio] WARN: ALSA rate %u not valid for Opus (use plughw:...)\n", a->rate);
+        goto fail_pcm;
+    }
+    a->channels = 2;
+    if (snd_pcm_hw_params_set_channels_near(a->pcm, hw, &a->channels) < 0 ||
+        (a->channels != 1 && a->channels != 2)) {
+        fprintf(stderr, "[audio] WARN: ALSA channels %u unsupported on %s\n", a->channels, opened_dev);
+        goto fail_pcm;
+    }
+
+    a->frame_samples = (int)((a->rate * (unsigned int)a->frame_ms) / 1000u);
+    snd_pcm_uframes_t period = (snd_pcm_uframes_t)a->frame_samples;
+    snd_pcm_hw_params_set_period_size_near(a->pcm, hw, &period, NULL);
+    snd_pcm_uframes_t buf_sz = (snd_pcm_uframes_t)(a->frame_samples * 4);
+    snd_pcm_hw_params_set_buffer_size_near(a->pcm, hw, &buf_sz);
+
+    if ((rc = snd_pcm_hw_params(a->pcm, hw)) < 0 || (rc = snd_pcm_prepare(a->pcm)) < 0) {
+        fprintf(stderr, "[audio] WARN: snd_pcm_hw_params/prepare failed: %s\n", snd_strerror(rc));
+        goto fail_pcm;
+    }
+
+    int oerr = 0;
+    int app = (a->frame_ms < 10) ? OPUS_APP_RESTRICTED_LOWDELAY : OPUS_APP_VOIP;
+    a->enc = a->enc_create((int32_t)a->rate, 1, app, &oerr);
+    if (!a->enc || oerr != 0) {
+        fprintf(stderr, "[audio] WARN: opus_encoder_create failed: err=%d\n", oerr);
+        goto fail_pcm;
+    }
+    (void)a->enc_ctl(a->enc, OPUS_CTL_SET_BITRATE, (int32_t)a->bps);
+    (void)a->enc_ctl(a->enc, OPUS_CTL_SET_VBR, (int32_t)1);
+    (void)a->enc_ctl(a->enc, OPUS_CTL_SET_COMPLEXITY, (int32_t)5);
+    (void)a->enc_ctl(a->enc, OPUS_CTL_SET_DTX, (int32_t)0);
+    if (app == OPUS_APP_VOIP) {
+        (void)a->enc_ctl(a->enc, OPUS_CTL_SET_SIGNAL, (int32_t)OPUS_SIG_VOICE);
+        (void)a->enc_ctl(a->enc, OPUS_CTL_SET_INBAND_FEC, (int32_t)1);
+        (void)a->enc_ctl(a->enc, OPUS_CTL_SET_LOSS_PERC, (int32_t)5);
+    }
+    int32_t got_bps = 0;
+    (void)a->enc_ctl(a->enc, OPUS_CTL_GET_BITRATE, &got_bps);
+
+    // Keep single-TS-packet (184 - 14 PES = 170 B) atomicity for <= 60 kbps @ <= 20 ms!
+    a->max_pkt_bytes = (a->bps <= 60000 && a->frame_ms <= 20) ? 170 : 1275;
+    a->mux->has_audio = 1;
+
+    fprintf(stderr,
+            "[audio] OK dev=%s rate=%uHz hw_ch=%u->mono frame=%dms (%d samp) "
+            "opus=%s bps=%d (max_pkt=%dB, fec=%d, PID=0x0042)\n",
+            opened_dev, a->rate, a->channels, a->frame_ms, a->frame_samples,
+            a->get_version ? a->get_version() : "?", got_bps, a->max_pkt_bytes,
+            app == OPUS_APP_VOIP ? 1 : 0);
+    return 0;
+
+fail_pcm:
+    snd_pcm_close(a->pcm);
+    a->pcm = NULL;
+    dlclose(a->dl_opus);
+    a->dl_opus = NULL;
+    return -1;
+}
+
+static void *audio_thread_fn(void *arg) {
+    AudioCtx *a = (AudioCtx *)arg;
+    int16_t raw[2880 * 2];  // up to 60 ms @ 48 kHz stereo
+    int16_t mono[2880];
+    uint8_t opus[1400];
+    int n_samp = a->frame_samples;
+
+    while (!g_stop) {
+        int got = 0;
+        while (got < n_samp && !g_stop) {
+            snd_pcm_sframes_t r = snd_pcm_readi(a->pcm, raw + got * (int)a->channels,
+                                                (snd_pcm_uframes_t)(n_samp - got));
+            if (r == -EPIPE) {
+                a->xruns++;
+                snd_pcm_prepare(a->pcm);
+                continue;
+            }
+            if (r == -EINTR || r == -EAGAIN) continue;
+            if (r < 0) {
+                if (snd_pcm_recover(a->pcm, (int)r, 1) < 0) {
+                    fprintf(stderr, "[audio] ALSA fatal read error: %s\n", snd_strerror((int)r));
+                    return NULL;
+                }
+                continue;
+            }
+            got += (int)r;
+        }
+        if (g_stop || got < n_samp) break;
+
+        if (a->channels == 2) {
+            for (int i = 0; i < n_samp; i++) {
+                int32_t s = ((int32_t)raw[i * 2] + (int32_t)raw[i * 2 + 1]) >> 1;
+                mono[i] = (int16_t)s;
+            }
+        } else {
+            memcpy(mono, raw, (size_t)n_samp * sizeof(int16_t));
+        }
+
+        int32_t nbytes = a->encode(a->enc, mono, n_samp, opus, (int32_t)a->max_pkt_bytes);
+        if (nbytes > 0) {
+            double elapsed_ms = mono_ms() - a->t0_ms;
+            if (elapsed_ms < 0.0) elapsed_ms = 0.0;
+            uint64_t pts90k = (uint64_t)(elapsed_ms * 90.0);
+            if (ts_emit_audio(a->mux, a->out_fd, opus, (size_t)nbytes, pts90k) != 0) {
+                break;
+            }
+            a->pkts_sent++;
+            a->bytes_sent += (uint64_t)nbytes;
+        }
+    }
+    return NULL;
+}
+
+static void audio_stop_and_close(AudioCtx *a) {
+    if (a->started) {
+        pthread_join(a->thr, NULL);
+        a->started = 0;
+        fprintf(stderr, "[audio] DONE pkts=%llu opus_bytes=%llu xruns=%llu\n",
+                (unsigned long long)a->pkts_sent,
+                (unsigned long long)a->bytes_sent,
+                (unsigned long long)a->xruns);
+    }
+    if (a->enc && a->enc_destroy) {
+        a->enc_destroy(a->enc);
+        a->enc = NULL;
+    }
+    if (a->pcm) {
+        snd_pcm_close(a->pcm);
+        a->pcm = NULL;
+    }
+    if (a->dl_opus) {
+        dlclose(a->dl_opus);
+        a->dl_opus = NULL;
+    }
 }
 
 static int ts_emit_au(TsMux *m, int out_fd, const uint8_t *au, size_t au_len,
@@ -287,7 +642,10 @@ static int ts_emit_au(TsMux *m, int out_fd, const uint8_t *au, size_t au_len,
         first = 0;
     }
 
-    return write_full(out_fd, m->tx_buf, (size_t)(dst - m->tx_buf));
+    pthread_mutex_lock(&m->write_lock);
+    int rc = write_full(out_fd, m->tx_buf, (size_t)(dst - m->tx_buf));
+    pthread_mutex_unlock(&m->write_lock);
+    return rc;
 }
 
 int main(int argc, char **argv) {
@@ -310,6 +668,9 @@ int main(int argc, char **argv) {
     int stats = 0;
     const char *v4l2_dev = NULL; // Optional direct zero-copy V4L2 MJPEG -> MPP DEC -> MPP ENC
     int v4l2_buf_count = 2;
+    const char *audio_dev = NULL; // Optional ALSA capture device -> Opus PID 0x0042 (e.g. "auto" or "plughw:3,0")
+    int audio_bps = 32000;
+    int audio_frame_ms = 20;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--width") && i + 1 < argc) width = atoi(argv[++i]);
@@ -329,6 +690,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ir-qp") && i + 1 < argc) ir_qp_delta = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--v4l2") && i + 1 < argc) v4l2_dev = argv[++i];
         else if (!strcmp(argv[i], "--v4l2-bufs") && i + 1 < argc) v4l2_buf_count = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--audio-dev") && i + 1 < argc) audio_dev = argv[++i];
+        else if (!strcmp(argv[i], "--audio-bps") && i + 1 < argc) audio_bps = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--audio-frame-ms") && i + 1 < argc) audio_frame_ms = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--raw")) raw_mode = 1;
         else if (!strcmp(argv[i], "--stats")) stats = 1;
     }
@@ -593,6 +957,22 @@ int main(int argc, char **argv) {
     uint8_t *au_buf = (uint8_t *)malloc(512 * 1024);
     TsMux mux;
     memset(&mux, 0, sizeof(mux));
+    pthread_mutex_init(&mux.write_lock, NULL);
+
+    double t0_ms = mono_ms();
+    AudioCtx audio;
+    memset(&audio, 0, sizeof(audio));
+    if (!raw_mode && audio_dev && audio_dev[0] != '\0' && strcmp(audio_dev, "none") != 0) {
+        if (audio_init(&audio, audio_dev, audio_bps, audio_frame_ms, STDOUT_FILENO, t0_ms, &mux) == 0) {
+            if (pthread_create(&audio.thr, NULL, audio_thread_fn, &audio) == 0) {
+                audio.started = 1;
+            } else {
+                fprintf(stderr, "[audio] WARN: pthread_create failed\n");
+                mux.has_audio = 0;
+                audio_stop_and_close(&audio);
+            }
+        }
+    }
 
     int in_vstride = v_stride; // mppjpegdec outputs 16-aligned NV12 (1920x1088 = 3,133,440 B)
     uint64_t frame_idx = 0;
@@ -808,6 +1188,10 @@ int main(int argc, char **argv) {
         if (wrc != 0) break;
         frame_idx++;
     }
+
+    g_stop = 1;
+    audio_stop_and_close(&audio);
+    pthread_mutex_destroy(&mux.write_lock);
 
     if (stats && p_cnt > 0) {
         fprintf(stderr,

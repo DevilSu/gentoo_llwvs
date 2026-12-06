@@ -139,3 +139,92 @@ python3 sw/subprojects/2_wired_pluto_loopback/measure_phase_2_3_latency.py \
   --url http://127.0.0.1:8089 --samples 100 --max-attempts 240 \
   --out-dir hw/subprojects/3_wireless_rf_link --tag native_ota_720p60_2p6m
 ```
+
+---
+
+### Step 3.1.3: Live Webcam Mic Audio Multiplexing (PID 0x0042 Opus over 915.0 MHz OTA)
+- **Phase**: [`phase_3_1.md`](phase_3_1.md#23-step-313-live-webcam-mic-audio-multiplexing-pid-0x0042-opus-over-9150-mhz-ota)
+- **Completed**: `2026-12-06 11:05:06`
+- **Status**: **VERIFIED PASS** *(user-approved sign-off; offline FEC/PLC unit test, `60 s` live OTA bench + `/audio.pcm` stream, `10 s` native player smoke test, live subjective listening in both `:8080` webpage and native window, and `15`-point `1,200/1,204` zero-drop native A/B optical latency sweep)*
+
+#### 1. Verification Objective
+Capture live `48 kHz` audio from the NexiGo USB webcam microphone (`hw:CARD=Webcam,DEV=0`, native 2-channel in-phase `S16_LE` downmixed to mono), encode low-latency **`32 kbps` Opus** (`20 ms` and `10 ms` frames, RFC 6716 in-band LBRR FEC via system `libopus.so.0` loaded with `dlopen` — zero `sudo` / external downloads), multiplex single-packet `188 B` MPEG-TS PES streams (`stream_id = 0xBD`) on **`PID 0x0042`** (registered in `PMT 0x0020` with ISO 13818-1 `0x05 0x04 "Opus"` descriptor), demux exact-PES payloads in [`ts_udp_bridge.c`](../../sw/subprojects/2_wired_pluto_loopback/ts_udp_bridge.c), and play live in **both**:
+1. **Native desktop window**: [`run_ota_rx_window.py`](../../sw/subprojects/3_wireless_rf_link/run_ota_rx_window.py) (`pulsesink`, `buffer-time = 25 ms`, `latency-time = 10 ms`, `appsrc max-bytes = 3840` leaky, `--no-audio` toggle, auto-release & auto-rearm of `:8080`).
+2. **`:8080` web dashboard**: [`rx_phase_2_2_web_viewer.py`](../../sw/subprojects/2_wired_pluto_loopback/rx_phase_2_2_web_viewer.py) (`GET /audio.pcm` with `X-Content-Type-Options: nosniff`, `maxlen = 3` FIFO, Web Audio API player with `20 ms` target lead / `58 ms` cap / `1.008×` smooth drift trim, **Enable Audio / Mute** button with live `ms buf` readout, `0–200%` volume slider, and VU level bar).
+
+Pass targets: intelligible live voice, `VBER = 0.0`, `< 10 kbps` OPi5 Wi-Fi TX (zero Wi-Fi A/V), FEC/PLC fade recovery, and **video latency delta `<= +2 ms`** vs. video-only.
+
+#### 2. Quantitative Results & Logs
+
+- **Hardware & USB Isolation Check (`lsusb -t` on Orange Pi 5)**:
+  - PlutoSDR #1 (`Bus 01`, `ehci-platform`), Wi-Fi dongle (`Bus 02`, `ehci-platform`), and NexiGo Video + Mic (`Bus 07`, `xhci-hcd`) operate on **3 completely isolated USB root hubs** (zero USB contention).
+  - Live `arecord -D hw:3,0 -f S16_LE -r 48000 -c 2` verified exact `48,000` frames/s in-phase stereo (`rms_L = 113.8`, `rms_R = 108.4`, `rms_avg = 108.4`, `rms_diff = 24.5`).
+  - Zero-warning `-O2 -Wall -Wextra` builds on both Orange Pi 5 (`opi5_mpp_ir_enc.c`, `libopus 1.3.1`, `OPUS_GET_BITRATE` verified `32000`) and host PC (`ts_udp_bridge.c`, `libopus 1.6.1`).
+
+- **Offline End-to-End Demux, PMT CRC-32 & Loss-Injection FEC/PLC Test (`2.0 s` live OPi5 capture)**:
+  - `3,317` TS packets (`PID 0x0000 = 4`, `0x0020 = 4`, `0x0041 = 3,211`, `0x0042 = 98`), PMT CRC-32 residue **`0`**, `\x05\x04Opus` descriptor confirmed, `0` ALSA xruns (`dec_avg = 1.53 ms`, `enc_avg = 2.18 ms`).
+  - Clean demux & decode: **`120 / 120` H.264 AUs**, **`98 / 98` single-TS Opus packets** (`65.0 B` avg), **`0` decode errors**, **`188,160 B`** PCM (`98 × 1,920 B`).
+  - Loss injection (dropped pkt `#20` + 3-pkt burst `#50–52`, `4` lost total): **`packets = 94`, `lost = 4`, `fec_recovered = 2` (RFC 6716 LBRR `decode_fec=1`), `plc_frames = 2`, `98 / 98` PCM frames reconstructed**.
+
+- **`60.0 s` Live `915.0 MHz` OTA A+V Bench (`720p60 @ 2.4 Mbps` + `32 kbps` `20 ms` Opus, `TX = -10.0 dB`, `CR 7/8`)**:
+  - Raw JSON: [`phase_3_1_3_audio_bench_60s.json`](../../hw/subprojects/3_wireless_rf_link/phase_3_1_3_audio_bench_60s.json) (via [`test_ota_audio_60s.py`](../../sw/subprojects/3_wireless_rf_link/test_ota_audio_60s.py)).
+  - **`3,539` decoded frames (`58.98 fps`, `std_dt = 4.00 ms`)**, **`2,950` Opus packets (`29.21 kbps` mean, `0` decode errors, `rms_max = -13.9 dBFS`, `peak_max = -5.0 dBFS`)**, **`5,671,680 B`** streamed continuously over `GET /audio.pcm` (`94,526 B/s`, `1,477` chunks).
+  - **`MER = 22.81 dB` mean (`21.5–23.6 dB`)**, **`VBER = 0.0`**, **`0` ALSA xruns** (`3,389` TX pkts in `68.3 s`), **`2.15 kbps` OPi5 Wi-Fi TX**, RK3588 `51.8 C` / `load1 = 0.34`, Pluto #1 `42.1 C`.
+  - *Honest note on drop at `t = 36 s`*: `1` brief `~1.0 s` blind re-lock occurred at `t = 36.0 s` (during live user voice/motion near the rig); `OpusAudioRx` emitted `2` soft PLC fade-out frames and snapped straight back to live voice by `t = 37.0 s` with `0` decode errors (`VBER = 0.0`). The other `59 s` ran bit-exact `60.0 fps` video and `50.00 Hz` audio. Because the `4-bit` TS CC wrapped mod `16` during that `~1.0 s` outage (`49 % 16 = 1`), [`opus_audio_rx.py`](../../sw/subprojects/3_wireless_rf_link/opus_audio_rx.py) was subsequently updated to cross-check `33-bit` `PTS` gaps when `dt > 0.16 s`.
+
+- **`10 s` Native Window Smoke Test (`run_ota_rx_window.py --sink fakesink --audio-sink fakesink`)**:
+  - Auto-released Pluto #2 (`usb:1.2.5`) from `:8080`, achieved blind lock cleanly: **`554` H.264 AUs + `461` Opus packets, `lost = 0`, `VBER = 0.0`, `MER = 22.4–23.7 dB`, `26.9–28.1 kbps` Opus, `1.88 kbps` Wi-Fi**.
+
+- **Live Playback Buffer Diagnostic & `10 ms` Opus Low-Latency Tuning**:
+  - Live `/proc/asound/card3/pcm0c/sub0/status` proved zero TX backlog (`avail = 528` samp = `11.0 ms`, `avail_max = 1,006` = `20.9 ms` across `216 s`) and `/audio.pcm` pushed exact `1,920 B` chunks every `19.95 ms` avg (`~78 ms` RF arrival into PC RAM — *faster* than video). Perceived speaker lag came from playback jitter buffers (`45–140 ms` Chrome JS lead + Chrome/OS ring; `200 ms` default `appsrc`/`autoaudiosink`).
+  - Tuned TX to `--audio-frame-ms 10` (`480` samp, `10.85 ms` avg `/audio.pcm` chunk cadence confirmed live with `X-Content-Type-Options: nosniff`, `1,026` pkts, `0` lost), webpage lead **`45 → 20 ms` / cap `140 → 58 ms`** (plus fixed rewind/overlap bug & added `1.008×` smooth drift trim), and native `appsrc` **`200 → 40 ms`** + **`pulsesink` `buffer-time = 25 ms`**. Also verified live **`1080p60 @ 2.35M` + `10 ms` Opus** (`23.6 dB` MER, `VBER = 0.0`, `std_dt = 2.51 ms`).
+
+- **`15`-Point Zero-Browser Native OTA Optical Latency A/B Sweep (`N = 80`/run, fixed `--exposure 80`, `CR 7/8`, `TX = -10.0 dB`)**:
+  - Raw JSON: [`phase_3_1_3_latency_audio_sweep.json`](../../hw/subprojects/3_wireless_rf_link/phase_3_1_3_latency_audio_sweep.json) (`156.1 s` total, **`1,200 / 1,204` (`99.7%`) valid barcode reads, `0` RF lock drops across all 15 runs, `VBER = 0.0`, `3,741 / 3,741` Opus packets with `0` lost**, `MER = 22.8–23.1 dB`, Wi-Fi `6.5–8.0 kbps` across short `~10 s` runs).
+  - Unfiltered raw `p50` / `mean` vs. video-only baseline:
+
+| # | Mode | Audio (`PID 0x42`) | Valid | Raw `p50` (`ms`) | Raw `Mean` (`ms`) | Clean `Min` (`ms`) | `Δ p50` | `Δ Mean` | MER (`dB`) | Opus Pkts (Lost) |
+| :-: | :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :--- |
+| 1 | `1080p60` `1.7M` | Off | `80/80` | `120.16` | `120.96` | `108.24` | *base* | *base* | `22.8` | `0` |
+| 2 | `1080p60` `1.7M` | `20 ms` (`75k` TS) | `80/80` | **`113.34`** | `116.37` | `104.47` | `-6.82` | `-4.59` | `23.0` | `238` (`L:0`) |
+| 3 | `1080p60` `1.7M` | `10 ms` (`150k` TS) | `80/80` | **`117.18`** | `117.36` | `102.35` | `-2.98` | `-3.60` | `22.9` | `479` (`L:0`) |
+| 4 | `1080p60` `2.35M` | Off | `80/81` | `119.51` | `120.43` | `100.42` | *base* | *base* | `22.9` | `0` |
+| 5 | `1080p60` `2.35M` | `20 ms` (`75k` TS) | `80/80` | **`120.60`** | `120.06` | `104.98` | **`+1.09`** | **`-0.37`** | `23.1` | `240` (`L:0`) |
+| 6 | `1080p60` `2.35M` | `10 ms` (`150k` TS) | `80/80` | **`124.08`** | `122.54` | `106.76` | `+4.57` | `+2.11` | `23.0` | `482` (`L:0`) |
+| 7 | `720p60` `2.35M` | Off | `80/80` | `114.78` | `114.13` | `97.96` | *base* | *base* | `23.0` | `0` |
+| 8 | `720p60` `2.35M` | `20 ms` (`75k` TS) | `80/81` | **`114.29`** | `115.35` | `100.64` | **`-0.49`** | **`+1.22`** | `22.9` | `243` (`L:0`) |
+| 9 | `720p60` `2.35M` | `10 ms` (`150k` TS) | `80/82` | **`116.60`** | `118.86` | `103.84` | `+1.82` | `+4.73` | `22.9` | `488` (`L:0`) |
+| 10 | **`480p60` `1.7M`** | Off | `80/80` | **`106.92`** | `106.98` | **`85.09`** | *base* | *base* | `23.0` | `0` |
+| 11 | **`480p60` `1.7M`** | `10 ms` (`150k` TS) | `80/80` | **`107.19`** | `107.69` | **`91.26`** | **`+0.27`** | **`+0.71`** | `23.0` | `468` (`L:0`) |
+| 12 | `1080p30` `2.35M` | Off | `80/80` | `141.75` | `142.56` | `129.71` | *base* | *base* | `22.9` | `0` |
+| 13 | `1080p30` `2.35M` | `10 ms` (`150k` TS) | `80/80` | `146.38` | `146.10` | `125.59` | `+4.63` | `+3.54` | `22.9` | `543` (`L:0`) |
+| 14 | `720p30` `2.35M` | Off | `80/80` | `138.67` | `136.88` | `115.55` | *base* | *base* | `23.0` | `0` |
+| 15 | `720p30` `2.35M` | `10 ms` (`150k` TS) | `80/80` | `136.39` | `136.68` | `118.69` | `-2.28` | `-0.20` | `23.0` | `560` (`L:0`) |
+
+  - **Grand Average Paired Deltas**:
+    - **`+ 20 ms` Opus** (`75.2 kbps` TS = `2.3%`, `n = 3` pairs): **`-1.25 ms` mean / `-2.07 ms` p50** (statistically `0 ms`, passes `<= +2 ms` gate).
+    - **`+ 10 ms` Opus** (`150.4 kbps` TS = `4.7%`, `n = 6` pairs): **`+1.22 ms` mean / `+1.00 ms` p50** (passes `<= +2 ms` gate; matches `0.466 ms/pkt` serialization).
+    - **`30 fps` vs. `60 fps`**: `720p30` (`138.7 ms`) is **`+23.9 ms` slower** than `720p60` (`114.8 ms`); `1080p30` (`141.8 ms`) is **`+22.2 ms` slower** than `1080p60` (`119.5 ms`).
+    - **New Wireless Floor**: `480p60 @ 1.7M` hit **`106.9 ms` p50 (`85.1 ms` min — first sub-`90 ms` wireless frame!)**.
+
+#### 3. Visual & Timing Evidence
+- Aim check visual cross-check: LCD digits `11:01:31.673` vs. Gray-decoded `11:01:31.675`, `contrast = 198`, `ambig = 0`.
+- Annotated `1080p60 @ 1.7M + 10 ms` Opus sample (`117.18 ms` p50):
+  ![Native OTA 1080p60 1.7M + 10ms Opus Barcode](../../hw/subprojects/3_wireless_rf_link/phase_3_1_3_lat_1080p60_1p7m_aud10.jpg)
+- Annotated `720p60 @ 2.35M + 10 ms` Opus sample (`116.60 ms` p50):
+  ![Native OTA 720p60 2.35M + 10ms Opus Barcode](../../hw/subprojects/3_wireless_rf_link/phase_3_1_3_lat_720p60_2p35m_aud10.jpg)
+
+#### 4. Reproducibility Command
+```bash
+# Configure safe 915.0 MHz bench RF (matched antennas attached!):
+bash sw/subprojects/3_wireless_rf_link/setup_ota_rf.sh --lo-mhz 915.0 --tx-gain -10.0 --rx-mode slow_attack --confirm-antennas
+
+# 60 s A+V bench (with :8080 web viewer & OPi5 --audio TX running):
+python3 sw/subprojects/3_wireless_rf_link/test_ota_audio_60s.py --seconds 60
+
+# Native desktop window with live video + audio (auto-releases & auto-rearms :8080):
+python3 sw/subprojects/3_wireless_rf_link/run_ota_rx_window.py
+
+# 15-point zero-browser A/B optical latency sweep (with native_gray_timer.py --hz 60 fullscreen):
+python3 sw/subprojects/3_wireless_rf_link/run_latency_audio_sweep.py --samples 80 --exposure 80 --tx-dur 16 --cr 7/8
+```

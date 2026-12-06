@@ -25,6 +25,9 @@ TX_PIPE=65536
 EXPOSURE=80
 USE_LL=1
 USE_ZC=1
+AUDIO_DEV=""
+AUDIO_BPS=32000
+AUDIO_FRAME_MS=20
 CLIP_PATH="${SCRIPT_DIR}/samples/opi5_webcam_1080p30_5s_ref.ts"
 CLIP_DUR="5.009356"
 
@@ -44,8 +47,13 @@ while [[ $# -gt 0 ]]; do
         --gop)       GOP="$2"; shift 2 ;;
         --tx-k)      TX_KBUFS="$2"; shift 2 ;;
         --tx-pipe)   TX_PIPE="$2"; shift 2 ;;
-        --exposure)  EXPOSURE="$2"; shift 2 ;;
-        --legacy-tx) USE_LL=0; USE_ZC=0; shift 1 ;;
+        --exposure)       EXPOSURE="$2"; shift 2 ;;
+        --audio)          AUDIO_DEV="auto"; shift 1 ;;
+        --no-audio)       AUDIO_DEV=""; shift 1 ;;
+        --audio-dev)      AUDIO_DEV="$2"; shift 2 ;;
+        --audio-bps)      AUDIO_BPS="$2"; shift 2 ;;
+        --audio-frame-ms) AUDIO_FRAME_MS="$2"; shift 2 ;;
+        --legacy-tx)      USE_LL=0; USE_ZC=0; shift 1 ;;
         --gst-pipe)  USE_ZC=0; shift 1 ;;
         --clip-dur)  CLIP_DUR="$2"; shift 2 ;;
         *) echo "[ERROR] Unknown arg: $1" >&2; exit 1 ;;
@@ -115,12 +123,17 @@ elif [[ "${MODE}" == "live" ]]; then
         if [[ "${DURATION}" -gt 0 ]]; then
             MAX_FRMS_ARG="--frames $(( (DURATION + 2) * FPS ))"
         fi
+        AUDIO_ARGS=()
+        if [[ -n "${AUDIO_DEV}" && "${AUDIO_DEV}" != "none" ]]; then
+            AUDIO_ARGS=(--audio-dev "${AUDIO_DEV}" --audio-bps "${AUDIO_BPS}" --audio-frame-ms "${AUDIO_FRAME_MS}")
+        fi
         taskset -c 5 "${SCRIPT_DIR}/opi5_mpp_ir_enc" \
             --v4l2 /dev/video0 --v4l2-bufs 2 ${MAX_FRMS_ARG} \
             --width "${WIDTH}" --height "${HEIGHT}" \
             --fps "${FPS}" --bps "${BPS}" --bps-max "${BPS_MAX}" \
             --qp-min "${QP_MIN}" --qp-max "${QP_MAX}" \
-            --gop "${GOP}" --ir-rows "${IR_ROWS}" --hdr-interval "${HDR_INT}" --roi-mode 0 2>/dev/null | \
+            --gop "${GOP}" --ir-rows "${IR_ROWS}" --hdr-interval "${HDR_INT}" --roi-mode 0 \
+            "${AUDIO_ARGS[@]}" 2>/tmp/opi5_enc.log | \
         taskset -c 6 "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx_ll" \
             -f 2 --cr "${CODE_RATE}" --rrc-rej 12 --power -6 --s16 \
             --fill --duration "${DURATION}" | \

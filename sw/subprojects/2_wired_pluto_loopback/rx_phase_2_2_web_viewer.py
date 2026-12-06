@@ -36,21 +36,43 @@ from gi.repository import Gst
 
 Gst.init(None)
 
+_STAGE3_DIR = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "3_wireless_rf_link")
+)
+if _STAGE3_DIR not in sys.path:
+    sys.path.insert(0, _STAGE3_DIR)
+try:
+    from opus_audio_rx import OpusAudioRx
+except Exception:
+    OpusAudioRx = None
+
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Gentoo LLWVS — Phase 2.2 Low-Jitter 1080p30 915 MHz RF Receiver</title>
+<title>Gentoo LLWVS — 915.0 MHz OTA Video + Opus Audio RF Receiver</title>
 <style>
   body { background:#2E3440; color:#ECEFF4; font-family:system-ui,-apple-system,sans-serif; margin:0; padding:18px; }
-  .wrap { max-width:1160px; margin:0 auto; }
-  h1 { color:#88C0D0; font-size:1.25rem; margin:0 0 12px 0; display:flex; align-items:center; justify-content:space-between; }
-  .badge { font-size:0.82rem; padding:4px 12px; border-radius:999px; background:#3B4252; color:#A3BE8C; border:1px solid #A3BE8C; }
+  .wrap { max-width:1200px; margin:0 auto; }
+  h1 { color:#88C0D0; font-size:1.2rem; margin:0 0 12px 0; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .hdr-right { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .badge { font-size:0.80rem; padding:4px 12px; border-radius:999px; background:#3B4252; color:#A3BE8C; border:1px solid #A3BE8C; }
   .badge.warn { color:#EBCB8B; border-color:#EBCB8B; }
-  .grid { display:grid; grid-template-columns:repeat(7, 1fr); gap:8px; margin-bottom:12px; }
+  .aud-btn {
+    cursor:pointer; font-size:0.80rem; font-weight:700; padding:5px 13px; border-radius:999px;
+    background:#3B4252; color:#ECEFF4; border:1px solid #88C0D0; transition:background 0.15s;
+  }
+  .aud-btn:hover { background:#434C5E; }
+  .aud-btn.live { background:#A3BE8C; color:#2E3440; border-color:#A3BE8C; }
+  .vol-wrap { display:flex; align-items:center; gap:5px; font-size:0.75rem; color:#D8DEE9; background:#3B4252; padding:3px 10px; border-radius:999px; border:1px solid #4C566A; }
+  .vol-wrap input[type="range"] { width:72px; accent-color:#88C0D0; cursor:pointer; }
+  .grid { display:grid; grid-template-columns:repeat(8, 1fr); gap:8px; margin-bottom:12px; }
+  @media (max-width:960px) { .grid { grid-template-columns:repeat(4, 1fr); } }
   .card { background:#3B4252; border:1px solid #4C566A; border-radius:8px; padding:9px 10px; }
-  .label { color:#81A1C1; font-size:0.70rem; text-transform:uppercase; letter-spacing:0.04em; }
-  .val { color:#EBCB8B; font-size:1.05rem; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; }
+  .label { color:#81A1C1; font-size:0.68rem; text-transform:uppercase; letter-spacing:0.04em; }
+  .val { color:#EBCB8B; font-size:1.0rem; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; }
+  .vu-track { width:100%; height:6px; background:#2E3440; border-radius:4px; overflow:hidden; margin-top:5px; }
+  .vu-fill { height:100%; width:0%; background:linear-gradient(90deg,#A3BE8C 0%,#EBCB8B 72%,#BF616A 95%); transition:width 0.08s linear; }
   .stage { background:#1e222a; border:2px solid #4C566A; border-radius:10px; overflow:hidden; text-align:center; }
   .stage img { width:100%; max-height:75vh; object-fit:contain; display:block; margin:0 auto; }
   #timerOverlay {
@@ -77,8 +99,12 @@ HTML_PAGE = """<!DOCTYPE html>
 </div>
 <div class="wrap" id="mainWrap">
   <h1>
-    <span>Gentoo LLWVS — Low-Jitter Dual-Pluto 1080p30 @ 915.0 MHz RF Receiver (CR 7/8, Slice-Decode)</span>
-    <span id="lockBadge" class="badge warn">WAITING FOR BLIND RF LOCK</span>
+    <span>Gentoo LLWVS — Dual-Pluto 915.0 MHz OTA Video + Opus Audio Receiver</span>
+    <span class="hdr-right">
+      <button id="audBtn" class="aud-btn" type="button" onclick="toggleAudio()">Enable Audio</button>
+      <label class="vol-wrap" title="Web Audio playback gain">Vol <input id="volSlider" type="range" min="0" max="200" value="100"></label>
+      <span id="lockBadge" class="badge warn">WAITING FOR BLIND RF LOCK</span>
+    </span>
   </h1>
   <div class="grid">
     <div class="card"><div class="label">Mode / Res</div><div class="val" id="vMode">--</div></div>
@@ -87,7 +113,12 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="card"><div class="label">Dual-TCXO CFO</div><div class="val" id="vCfo">-- Hz</div></div>
     <div class="card"><div class="label">Decoded FPS</div><div class="val" id="vFps">0.0</div></div>
     <div class="card"><div class="label">Frame Jitter (p95)</div><div class="val" id="vJit">-- ms</div></div>
-    <div class="card"><div class="label">1080p Frames</div><div class="val" id="vFrames">0</div></div>
+    <div class="card"><div class="label">Frames</div><div class="val" id="vFrames">0</div></div>
+    <div class="card">
+      <div class="label">Audio (PID 0x42)</div>
+      <div class="val" id="vAudio" style="font-size:0.86rem;">idle</div>
+      <div class="vu-track"><div class="vu-fill" id="vuFill"></div></div>
+    </div>
   </div>
   <div class="stage">
     <img id="mjpgImg" src="/stream.mjpg" alt="Live 1080p30 RF Recovered Stream">
@@ -151,6 +182,132 @@ function drawMotion(canvas, tSec) {
 
 let seenBootId = null;
 let currentScene = 'video';
+
+// Low-latency Web Audio API streaming player over plain HTTP (/audio.pcm, 48 kHz S16_LE mono)
+let audEnabled = false;
+let audCtx = null;
+let audGain = null;
+let audAbort = null;
+let audNextTime = 0;
+let audGen = 0;
+let audLeadMs = 0;
+
+function updateAudBtn() {
+  const btn = document.getElementById('audBtn');
+  if (!btn) return;
+  if (audEnabled) {
+    const outMs = audCtx ? Math.round(((audCtx.baseLatency || 0) + (audCtx.outputLatency || 0)) * 1000) : 0;
+    btn.textContent = 'Audio ON (' + Math.round(audLeadMs) + 'ms buf)';
+    btn.title = 'Click to mute | JS jitter buffer: ' + Math.round(audLeadMs) + ' ms | Browser+OS audio latency: ~' + outMs + ' ms';
+    btn.className = 'aud-btn live';
+  } else {
+    btn.textContent = 'Enable Audio';
+    btn.title = 'Start low-latency Web Audio playback (48 kHz Opus)';
+    btn.className = 'aud-btn';
+  }
+}
+
+document.getElementById('volSlider').addEventListener('input', (e) => {
+  if (audGain && audCtx) {
+    audGain.gain.setValueAtTime(parseFloat(e.target.value) / 100.0, audCtx.currentTime);
+  }
+});
+
+async function startAudioPump(gen) {
+  const SR = 48000;
+  const TARGET_LEAD_S = 0.020;  // 20 ms tight live lead
+  const TRIM_HI_S = 0.034;      // gently speed up (+0.8%) above 34 ms to erase drift click-free
+  const MAX_LEAD_S = 0.058;     // drop excess incoming packet (never rewind onto playing audio!)
+  let lastLabelT = 0;
+  while (audEnabled && gen === audGen) {
+    audAbort = new AbortController();
+    let carry = null;
+    try {
+      const resp = await fetch('/audio.pcm?t=' + Date.now(), { cache: 'no-store', signal: audAbort.signal });
+      if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
+      const reader = resp.body.getReader();
+      audNextTime = audCtx.currentTime + TARGET_LEAD_S;
+      while (audEnabled && gen === audGen) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        let bytes = value;
+        if (carry !== null) {
+          const merged = new Uint8Array(1 + value.byteLength);
+          merged[0] = carry;
+          merged.set(value, 1);
+          bytes = merged;
+          carry = null;
+        }
+        if (bytes.byteLength & 1) {
+          carry = bytes[bytes.byteLength - 1];
+          bytes = bytes.subarray(0, bytes.byteLength - 1);
+        }
+        const nSamp = bytes.byteLength >> 1;
+        if (nSamp === 0) continue;
+        const now = audCtx.currentTime;
+        let lead = audNextTime - now;
+        if (lead < 0.003) {
+          audNextTime = now + TARGET_LEAD_S;
+          lead = TARGET_LEAD_S;
+        } else if (lead > MAX_LEAD_S) {
+          // Skip stale frame without rewinding audNextTime (prevents echo overlap!)
+          audLeadMs = lead * 1000.0;
+          continue;
+        }
+        const rate = (lead > TRIM_HI_S) ? 1.008 : (lead < 0.011 ? 0.996 : 1.0);
+        const ab = audCtx.createBuffer(1, nSamp, SR);
+        const ch = ab.getChannelData(0);
+        const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        for (let i = 0; i < nSamp; i++) {
+          ch[i] = dv.getInt16(i * 2, true) / 32768.0;
+        }
+        const src = audCtx.createBufferSource();
+        src.buffer = ab;
+        src.playbackRate.value = rate;
+        src.connect(audGain);
+        src.start(audNextTime);
+        audNextTime += (nSamp / SR) / rate;
+        audLeadMs = (audNextTime - now) * 1000.0;
+        const pNow = performance.now();
+        if (pNow - lastLabelT > 400) {
+          lastLabelT = pNow;
+          updateAudBtn();
+        }
+      }
+    } catch (err) {
+      if (!audEnabled || gen !== audGen) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+}
+
+async function toggleAudio() {
+  if (!audEnabled) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!audCtx) {
+      audCtx = new AC({ sampleRate: 48000, latencyHint: 'interactive' });
+      audGain = audCtx.createGain();
+      audGain.gain.value = parseFloat(document.getElementById('volSlider').value) / 100.0;
+      audGain.connect(audCtx.destination);
+    }
+    if (audCtx.state === 'suspended') {
+      await audCtx.resume();
+    }
+    audEnabled = true;
+    const gen = ++audGen;
+    updateAudBtn();
+    startAudioPump(gen);
+  } else {
+    audEnabled = false;
+    audGen++;
+    updateAudBtn();
+    if (audAbort) {
+      try { audAbort.abort(); } catch (e) {}
+      audAbort = null;
+    }
+  }
+}
 
 function drawGrayBar(canvas, nowMs) {
   if (!canvas) return;
@@ -231,6 +388,22 @@ async function poll() {
     document.getElementById('vFps').textContent = d.rx_fps.toFixed(1);
     document.getElementById('vJit').textContent = (jit.p95_dt_ms ? jit.p95_dt_ms.toFixed(1) : '--') + ' ms';
     document.getElementById('vFrames').textContent = d.decoded_frames;
+    const aud = d.audio || {};
+    const vAud = document.getElementById('vAudio');
+    const vu = document.getElementById('vuFill');
+    if (vAud && vu) {
+      if (aud.active) {
+        const db = (aud.rms_dbfs !== undefined) ? aud.rms_dbfs : -60;
+        const pct = Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+        vAud.textContent = (aud.kbps || 0).toFixed(0) + 'k ' + db.toFixed(0) + 'dB L:' + (aud.lost || 0);
+        vAud.style.color = '#A3BE8C';
+        vu.style.width = pct.toFixed(1) + '%';
+      } else {
+        vAud.textContent = aud.packets ? ('paused (' + aud.packets + ')') : 'idle';
+        vAud.style.color = '#81A1C1';
+        vu.style.width = '0%';
+      }
+    }
     const b = document.getElementById('lockBadge');
     if (rf.lock === 1) {
       b.textContent = 'BLIND LOCKED (915 MHz 2.0 MSym/s CR ' + (rf.code_rate || '7/8') + ')';
@@ -384,10 +557,16 @@ class NoDelayThreadingHTTPServer(ThreadingHTTPServer):
 
 
 class DualPlutoReceiver:
-    def __init__(self, au_sock_path: str = "/tmp/gentoo_p22_h264_au.sock"):
+    def __init__(self, au_sock_path: str = "/tmp/gentoo_p22_h264_au.sock",
+                 aud_sock_path: str = "/tmp/gentoo_p22_opus_aud.sock"):
         self.au_sock_path = au_sock_path
+        self.aud_sock_path = aud_sock_path
         self.lock = threading.Lock()
         self.frame_cond = threading.Condition(self.lock)
+        self.audio_lock = threading.Lock()
+        self.audio_cond = threading.Condition(self.audio_lock)
+        self.audio_subscribers = {}
+        self.audio_rx = OpusAudioRx(sample_rate=48000, channels=1, framed=True) if OpusAudioRx else None
 
         self.latest_bgr = None
         self.latest_wall_dt = None
@@ -410,6 +589,7 @@ class DualPlutoReceiver:
         self.bridge_proc = None
         self.pty_master_fd = None
         self.au_sock = None
+        self.aud_sock = None
         self.rx_start_t = 0.0
         self.rf_telemetry = {"mode": "idle", "lock": 0, "code_rate": "7/8"}
 
@@ -487,6 +667,44 @@ class DualPlutoReceiver:
             os.unlink(self.au_sock_path)
         except FileNotFoundError:
             pass
+        if self.aud_sock is not None:
+            try:
+                self.aud_sock.close()
+            except OSError:
+                pass
+            self.aud_sock = None
+        try:
+            os.unlink(self.aud_sock_path)
+        except FileNotFoundError:
+            pass
+
+    def _broadcast_pcm(self, pcm: bytes):
+        if not pcm:
+            return
+        with self.audio_cond:
+            if self.audio_subscribers:
+                for q in list(self.audio_subscribers.values()):
+                    q.append(pcm)
+                self.audio_cond.notify_all()
+
+    def _aud_reader(self, sock: socket.socket):
+        rx = self.audio_rx
+        if rx is None:
+            return
+        while self.rx_running:
+            try:
+                dgram = sock.recv(8192)
+            except socket.timeout:
+                plc = rx.decode_timeout_plc(max_streak=2)
+                if plc:
+                    self._broadcast_pcm(plc)
+                continue
+            except OSError:
+                break
+            if not dgram:
+                continue
+            for pcm in rx.decode_datagram(dgram):
+                self._broadcast_pcm(pcm)
 
     def _au_reader(self, sock: socket.socket):
         while self.rx_running:
@@ -535,12 +753,23 @@ class DualPlutoReceiver:
         au_sock.settimeout(0.25)
         self.au_sock = au_sock
 
+        aud_sock = None
+        if self.audio_rx is not None:
+            self.audio_rx.reset_stats()
+            aud_sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            aud_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 131072)
+            aud_sock.bind(self.aud_sock_path)
+            aud_sock.settimeout(0.05)
+            self.aud_sock = aud_sock
+
         master_fd, slave_fd = pty.openpty()
         self.pty_master_fd = master_fd
         self.rx_start_t = time.monotonic()
         self.rx_running = True
 
         threading.Thread(target=self._au_reader, args=(au_sock,), daemon=True).start()
+        if aud_sock is not None:
+            threading.Thread(target=self._aud_reader, args=(aud_sock,), daemon=True).start()
 
         # Phase 2.3 ultra-low-latency RX: 8192-sample (2.05 ms) default blocks on USB3 xHCI, bf=2
         pluto_cmd = [
@@ -553,7 +782,9 @@ class DualPlutoReceiver:
             "--anf", "0", "--sampler", "rrc", "--rrc-rej", "15", "--buf-factor", str(buf_factor),
             "--fd-info", "2",
         ]
-        bridge_cmd = ["/tmp/ts_udp_bridge", self.au_sock_path]
+        bridge_cmd = ["/tmp/ts_udp_bridge", self.au_sock_path, "0x0041"]
+        if aud_sock is not None:
+            bridge_cmd += ["--audio-sock", self.aud_sock_path, "--audio-pid", "0x0042", "--audio-hdr"]
 
         self.rx_io_proc = subprocess.Popen(pluto_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.demod_proc = subprocess.Popen(
@@ -787,6 +1018,7 @@ def make_handler(state: DualPlutoReceiver):
                 self.wfile.flush()
             elif parsed.path == "/api/telemetry":
                 fps, jit = state.get_fps_and_jitter()
+                aud_telem = state.audio_rx.get_telemetry() if state.audio_rx is not None else {"active": False, "packets": 0}
                 with state.lock:
                     payload = {
                         "boot_id": state.boot_id,
@@ -799,6 +1031,7 @@ def make_handler(state: DualPlutoReceiver):
                         "rx_fps": round(fps, 2),
                         "jitter": jit,
                         "rf": dict(state.rf_telemetry),
+                        "audio": aud_telem,
                     }
                 body = json.dumps(payload).encode("utf-8")
                 self.send_response(200)
@@ -865,6 +1098,39 @@ def make_handler(state: DualPlutoReceiver):
                 finally:
                     with state.frame_cond:
                         state.mjpeg_subscribers.pop(sub_id, None)
+            elif parsed.path == "/audio.pcm":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cache-Control", "no-store, no-cache, private")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("X-Audio-Rate", "48000")
+                self.send_header("X-Audio-Channels", "1")
+                self.send_header("X-Audio-Format", "s16le")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.flush()
+
+                # Tight 3-frame per-client PCM FIFO (30 ms @ 10 ms / 60 ms @ 20 ms)
+                aud_q = collections.deque(maxlen=3)
+                sub_id = id(aud_q)
+                with state.audio_cond:
+                    state.audio_subscribers[sub_id] = aud_q
+                try:
+                    while True:
+                        chunks = []
+                        with state.audio_cond:
+                            if not aud_q:
+                                state.audio_cond.wait(timeout=0.5)
+                            while aud_q:
+                                chunks.append(aud_q.popleft())
+                        if chunks:
+                            self.connection.sendall(b"".join(chunks))
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                finally:
+                    with state.audio_cond:
+                        state.audio_subscribers.pop(sub_id, None)
             else:
                 self.send_error(404)
 
