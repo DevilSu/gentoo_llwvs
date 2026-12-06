@@ -16,6 +16,10 @@ gentoo_llwvs/
 ├── .gitignore                                      # Build, log, and capture recording ignore rules
 │
 ├── blueprints/                                     # Architectural blueprints & engineering specifications
+│   ├── diary.md                                    # Append-only immutable daily engineering journal
+│   ├── reference/                                  # Cross-stage architecture studies & scoping docs
+│   │   ├── openipc_vs_gentoo_llwvs.md              # OpenIPC FPV vs. Gentoo LLWVS BOM & pipeline comparison
+│   │   └── telepresence_scoping.md                 # Audio (Opus), Meta Quest 2 (Wi-Fi/USB-C) & gimbal scoping
 │   ├── 1_sw_video_pipeline/                        # Stage 1: Software capture, encode & latency harness
 │   │   ├── overall.md                              # Master cross-phase architecture blueprint
 │   │   ├── phase_1.md                              # Detailed execution blueprint for Stage 1
@@ -78,6 +82,13 @@ graph LR
 | **Stage 3** | **`3_wireless_rf_link`** | Wireless over-the-air link transition using tuned `915 MHz` / `2.45 GHz` SMA antennas, `slow_attack` RX AGC, native zero-JPEG window player, battery-powered walk-around testing, and FEC sweep (`CR 7/8`, `3/4`, `2/3`, `1/2`). | <span style="color: #88C0D0;">**In Progress (3.1.1–3.1.2b PASS)**</span> | [Plan](blueprints/3_wireless_rf_link/overall.md) / [Phase 3.1](blueprints/3_wireless_rf_link/phase_3_1.md) | **`24.2–25.7 dB`** MER, `VBER=0`<br>**`114.8 ms`** native `1080p60` / **`117.8 ms`** `720p60` (`99.2` min) |
 | **Stage 4** | **`4_orangepi5_mpp_tx`** | Autonomous Orange Pi 5 field TX appliance (`systemd` zero-Wi-Fi boot, battery/thermal profiling, `H.265` GDR). *Core zero-copy RK3588 MPP TX already delivered early in Stage 2 (`5.9%` CPU).* | <span style="color: #EBCB8B;">**Planned**</span> *(MPP TX done)* | [Link](blueprints/4_orangepi5_mpp_tx/overall.md) | `5.9%` CPU, `8.21 ms` dec+enc *(Stage 2)* |
 | **Stage 5** | **`5_fpv_latency_optimization`** | Breaking the `< 80 ms` physical floor (`~55 ms` target): Zynq-7010 FPGA TX modulator offload (`-26 ms`), interleaver-free short-block FEC (`-14 ms`), MIPI-CSI `60–120 fps` ingest, and KMS/DRM display. *HW GDR already done in Stage 2.* | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/5_fpv_latency_optimization/overall.md) | Pending Stage 5 |
+
+### Cross-Stage Reference & Scoping Studies (`blueprints/reference/`)
+
+| Document | Topic | Scope | Link |
+| :--- | :--- | :--- | :--- |
+| **`telepresence_scoping.md`** | Webcam Mic Audio (`PID 0x42`), Meta Quest 2 (Wi-Fi & wired USB-C Linux), Head-Tracked Gimbal (`2.4 GHz` ELRS vs. Pluto FDD) | Stage 3–6 scoping | [Link](blueprints/reference/telepresence_scoping.md) |
+| **`openipc_vs_gentoo_llwvs.md`** | OpenIPC FPV (`SSC338Q` + `RTL8812EU/AU`) vs. Gentoo LLWVS BOM, hardware pipeline & latency comparison (ASD-STE100) | Stage 3 vs. Stage 5 benchmark | [Link](blueprints/reference/openipc_vs_gentoo_llwvs.md) |
 
 ---
 
