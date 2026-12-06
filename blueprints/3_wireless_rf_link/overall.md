@@ -11,7 +11,7 @@
 | <span style="color: #EBCB8B;">**RX Node (Stationary)**</span> | **Linux PC Host** (`192.168.1.197` LAN / `100.122.199.31` Tailscale) + **PlutoSDR #2** (`usb:1.2.5`, `192.168.3.1`) + matched SMA antenna |
 | <span style="color: #EBCB8B;">**Carrier Band**</span> | **US ISM `915.0 MHz`** (`902–928 MHz` band, primary) or **`2.45 GHz`** (`2400–2483.5 MHz`, secondary comparison) |
 | <span style="color: #EBCB8B;">**Waveform / FEC**</span> | DVB-S QPSK (`4.00 MSps` / `2.00 MSym/s`, `~2.4 MHz` occupied BW, `RRC alpha = 0.20`), sweep `CR 7/8`, `3/4`, `2/3`, `1/2` |
-| <span style="color: #EBCB8B;">**Status**</span> | <span style="color: #88C0D0;">**IN PROGRESS — Benchtop `915 MHz` OTA Verified (`24.2–25.7 dB` MER, `VBER=0`, `114.8 ms` native `1080p60` p50; Walk-Around 3.1.3 Next)**</span> |
+| <span style="color: #EBCB8B;">**Status**</span> | <span style="color: #88C0D0;">**IN PROGRESS — Benchtop `915 MHz` OTA Verified (`24.2–25.7 dB` MER, `114.8 ms` native `1080p60` p50); Next: Opus Audio (3.1.3), then Walk-Around (3.1.4)**</span> |
 
 ---
 
@@ -23,7 +23,7 @@ Stage 3 unplugs the yellow SMA coaxial jumper validated in Stage 2 and transitio
 graph LR
   subgraph MOBILE_TX ["Untethered Mobile TX (Battery Powered — Zero Ethernet/Wi-Fi Required)"]
     PWR["USB-C PD Power Bank<br/>(5V / 3-4A)"] -.->|"Power"| OPI["Orange Pi 5 (RK3588)<br/>3 C Binaries (nohup)"]
-    CAM["NexiGo HD Webcam<br/>1080p60 MJPG (auto-exp)"] -->|"V4L2 Zero-Copy"| OPI
+    CAM["NexiGo HD Webcam<br/>Video: 1080p60/720p60 MJPG<br/>Mic: ALSA plughw:3,0"] -->|"V4L2 + Opus PID 0x42"| OPI
     OPI -->|"4.00 MSps s16 IQ<br/>tx_k=6, p=64KB"| P1["PlutoSDR #1 TX<br/>915 MHz (-10 to 0 dB)"]
     P1 --> ANT1["TX SMA Antenna<br/>(Vertical Pol)"]
   end
@@ -33,8 +33,8 @@ graph LR
   subgraph BASE_RX ["Stationary Base Station RX (Linux PC Host)"]
     ANT2 --> P2["PlutoSDR #2 RX<br/>slow_attack AGC (TX muted)"]
     P2 -->|"b=16384, k=12"| DEM["leandvb --buf-factor 2<br/>Blind Costas + Viterbi/RS"]
-    DEM -->|"Exact-PES AU"| DEC["avdec_h264 (4t slice)<br/>GDR Recovery: 0.57 s"]
-    DEC --> UI["Local PC Screen / :8080<br/>Live MER, VBER, RSSI, FPS"]
+    DEM -->|"PID 0x41 H.264 + PID 0x42 Opus"| DEC["avdec_h264 (4t slice) + opusdec<br/>GDR Recovery: 0.38-0.57 s"]
+    DEC --> UI["Native Window / Speakers / :8080<br/>Live MER, VBER, CFO, FPS"]
   end
 ```
 
@@ -84,8 +84,10 @@ $$
 
 ## <span style="color: #88C0D0;">**4. Stage 3 Multi-Phase Roadmap**</span>
 
-- [ ] **Phase 3.1 — First Indoor OTA Antenna & Walk-Around Test ([`phase_3_1.md`](phase_3_1.md))**
-  - Verify matched antennas, ramp TX gain safely (`-20 -> -10 -> 0 dB`), enable `slow_attack` RX AGC, validate `1 m` benchtop OTA lock (`MER >= 18 dB`, `VBER = 0`), then perform a live untethered battery-powered walk-around test with auto-exposure (`--exposure 0`).
+- [ ] **Phase 3.1 — First Indoor OTA Antenna, Audio & Walk-Around Test ([`phase_3_1.md`](phase_3_1.md))**
+  - [x] Verify matched antennas, ramp TX gain safely (`-20 -> -10 -> 0 dB`), enable `slow_attack` RX AGC, validate `60 s` benchtop OTA lock (`24.23 dB` MER, `VBER = 0`), native zero-JPEG window player, and direct `cv2.imshow` optical latency (`114.8 ms` `1080p60` / `117.8 ms` `720p60` p50).
+  - [ ] **Step 3.1.3 (Next):** Multiplex live NexiGo mic **Opus audio (`PID 0x0042`, `32 kbps`)** alongside video and play live on host PC via `run_ota_rx_window.py`.
+  - [ ] **Steps 3.1.4–3.1.5:** Perform untethered battery-powered walk-around test (video + audio, `TX = 0 dB`, `CR 3/4`) and boundary-room `CR 2/3` / `1/2` fade check.
 - [ ] **Phase 3.2 — Multi-Room FEC Code-Rate & Fade-Recovery Sweep**
   - Log `RSSI`, `MER`, `VBER`, `lock_drops`, and GDR visual recovery time (`0.57 s` @ `60 fps`) across `CR 7/8`, `3/4`, `2/3`, and `1/2` through walls and deliberate hand-blocking/shadowing events.
 - [ ] **Phase 3.3 — `915 MHz` vs `2.45 GHz` Comparison & Optional External LNA / PA Evaluation**

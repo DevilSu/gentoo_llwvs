@@ -145,8 +145,8 @@ $$
 
 ## <span style="color: #88C0D0;">**5. Recommended Phased Path**</span>
 
-1. **Finish Stage 3 Core First ([`phase_3_1.md`](../3_wireless_rf_link/phase_3_1.md) Steps 3.1.3–3.1.4):** Validate untethered battery walk-around range and `CR 3/4 / 2/3 / 1/2` fade margin on `915.0 MHz`.
-2. **Add Webcam Mic Audio (`PID 0x0042` Opus):** Low effort, \$0 hardware (`hw:3,0` already present), `< 0.5 ms` video impact.
+1. **Add Webcam Mic Audio FIRST ([`phase_3_1.md`](../3_wireless_rf_link/phase_3_1.md) Step 3.1.3 — Approved Order):** Low effort, \$0 hardware (`hw:3,0` already present), `32 kbps` Opus on `PID 0x0042`, `< 0.5 ms` video impact, verified on benchtop `915.0 MHz` OTA with `run_ota_rx_window.py`.
+2. **Untethered Battery Walk-Around & FEC Sweep ([`phase_3_1.md`](../3_wireless_rf_link/phase_3_1.md) Steps 3.1.4–3.1.5):** Validate mobile video **+ audio** range and `CR 3/4 / 2/3 / 1/2` fade margin on `915.0 MHz` using a USB-C PD power bank.
 3. **Quest 2 Viewing (Day-1 Test → Zero-Reencode Build):**
    - Quick test: mirror `run_ota_rx_window.py` via wired `ALVR` / Virtual Desktop.
    - Clean build: PC **MediaMTX WebRTC + WebXR page** (or WebCodecs over WebSocket) in Quest 2 Browser (`H.264` + `Opus` passthrough + `72 Hz` head-pose WebSocket) — use **`adb reverse` USB-C** for `< 0.5 ms` jitter-free transport + charging, or unplug for `5 GHz` Wi-Fi.

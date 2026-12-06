@@ -19,6 +19,8 @@ gentoo_llwvs/
 │   ├── diary.md                                    # Append-only immutable daily engineering journal
 │   ├── reference/                                  # Cross-stage architecture studies & scoping docs
 │   │   ├── openipc_vs_gentoo_llwvs.md              # OpenIPC FPV vs. Gentoo LLWVS BOM & pipeline comparison
+│   │   ├── opi5_mipi_csi_cameras.md                # OPi5 OK-10F030-04 CSI options, slice-sync & latency table
+│   │   ├── sub_20ms_latency_scoping.md             # Regime A/B/C sub-20 ms glass-to-glass feasibility study
 │   │   └── telepresence_scoping.md                 # Audio (Opus), Meta Quest 2 (Wi-Fi/USB-C) & gimbal scoping
 │   ├── 1_sw_video_pipeline/                        # Stage 1: Software capture, encode & latency harness
 │   │   ├── overall.md                              # Master cross-phase architecture blueprint
@@ -79,9 +81,9 @@ graph LR
 | :---: | :--- | :--- | :---: | :--- | :--- |
 | **Stage 1** | **`1_sw_video_pipeline`** | Software video capture, zero-latency encoding (H.264/H.265/MJPEG), UDP/RTP transport, zero-buffer playback, and automated millisecond optical latency benchmark harness. | <span style="color: #A3BE8C;">**Complete & Signed Off**</span> | [Plan](blueprints/1_sw_video_pipeline/overall.md) / [Summary](blueprints/1_sw_video_pipeline/summary.md) | **48.2 ms** (720p60 MPP)<br>**58.6 ms** (1080p60 MPP) |
 | **Stage 2** | **`2_wired_pluto_loopback`** | Distributed dual-PlutoSDR `915.0 MHz` coaxial RF loopback (`Orange Pi 5 TX -> Linux PC RX`, `0` Wi-Fi video). Zero-copy `V4L2 -> MPP MJPEG -> VEPU580` hardware Rolling Intra-Refresh (GDR) + zero-buffer `leandvbtx_ll` (`CR 7/8`, `3.225 Mbps` TS). | <span style="color: #A3BE8C;">**Complete**</span> *(RF stable; `< 80 ms` gate gap logged)* | [Plan](blueprints/2_wired_pluto_loopback/overall.md) / [Summary](blueprints/2_wired_pluto_loopback/summary.md) | **`138.5 ms`** Chrome / **`~110 ms`** native / **`~91.6 ms`** to RAM<br>(`1080p60`, `0` drops, `VBER=0`, `22.43 dB` MER) |
-| **Stage 3** | **`3_wireless_rf_link`** | Wireless over-the-air link transition using tuned `915 MHz` / `2.45 GHz` SMA antennas, `slow_attack` RX AGC, native zero-JPEG window player, battery-powered walk-around testing, and FEC sweep (`CR 7/8`, `3/4`, `2/3`, `1/2`). | <span style="color: #88C0D0;">**In Progress (3.1.1–3.1.2b PASS)**</span> | [Plan](blueprints/3_wireless_rf_link/overall.md) / [Phase 3.1](blueprints/3_wireless_rf_link/phase_3_1.md) | **`24.2–25.7 dB`** MER, `VBER=0`<br>**`114.8 ms`** native `1080p60` / **`117.8 ms`** `720p60` (`99.2` min) |
+| **Stage 3** | **`3_wireless_rf_link`** | Wireless over-the-air link transition using tuned `915 MHz` / `2.45 GHz` SMA antennas, `slow_attack` RX AGC, native zero-JPEG window player, live Opus mic audio (`PID 0x42`), battery-powered walk-around testing, and FEC sweep (`CR 7/8`, `3/4`, `2/3`, `1/2`). | <span style="color: #88C0D0;">**In Progress (Audio 3.1.3 Next)**</span> | [Plan](blueprints/3_wireless_rf_link/overall.md) / [Phase 3.1](blueprints/3_wireless_rf_link/phase_3_1.md) | **`24.2–25.7 dB`** MER, `VBER=0`<br>**`114.8 ms`** native `1080p60` / **`117.8 ms`** `720p60` (`99.2` min) |
 | **Stage 4** | **`4_orangepi5_mpp_tx`** | Autonomous Orange Pi 5 field TX appliance (`systemd` zero-Wi-Fi boot, battery/thermal profiling, `H.265` GDR). *Core zero-copy RK3588 MPP TX already delivered early in Stage 2 (`5.9%` CPU).* | <span style="color: #EBCB8B;">**Planned**</span> *(MPP TX done)* | [Link](blueprints/4_orangepi5_mpp_tx/overall.md) | `5.9%` CPU, `8.21 ms` dec+enc *(Stage 2)* |
-| **Stage 5** | **`5_fpv_latency_optimization`** | Breaking the `< 80 ms` physical floor (`~55 ms` target): Zynq-7010 FPGA TX modulator offload (`-26 ms`), interleaver-free short-block FEC (`-14 ms`), MIPI-CSI `60–120 fps` ingest, and KMS/DRM display. *HW GDR already done in Stage 2.* | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/5_fpv_latency_optimization/overall.md) | Pending Stage 5 |
+| **Stage 5** | **`5_fpv_latency_optimization`** | Breaking the `< 80 ms` physical floor (`~42–48 ms` FPGA w/ current UVC+LCD; `~11–18 ms` stretch): Zynq-7010 FPGA TX/RX offload (`~2–4 ms` RF), interleaver-free short-block FEC, MIPI-CSI `60–120+ fps` ingest, and KMS/DRM display. *HW GDR & zero-browser viewer already done.* | <span style="color: #EBCB8B;">**Planned**</span> | [Link](blueprints/5_fpv_latency_optimization/overall.md) | Pending Stage 5 |
 
 ### Cross-Stage Reference & Scoping Studies (`blueprints/reference/`)
 
@@ -89,6 +91,8 @@ graph LR
 | :--- | :--- | :--- | :--- |
 | **`telepresence_scoping.md`** | Webcam Mic Audio (`PID 0x42`), Meta Quest 2 (Wi-Fi & wired USB-C Linux), Head-Tracked Gimbal (`2.4 GHz` ELRS vs. Pluto FDD) | Stage 3–6 scoping | [Link](blueprints/reference/telepresence_scoping.md) |
 | **`openipc_vs_gentoo_llwvs.md`** | OpenIPC FPV (`SSC338Q` + `RTL8812EU/AU`) vs. Gentoo LLWVS BOM, hardware pipeline & latency comparison (ASD-STE100) | Stage 3 vs. Stage 5 benchmark | [Link](blueprints/reference/openipc_vs_gentoo_llwvs.md) |
+| **`sub_20ms_latency_scoping.md`** | Regime A (SW-only `~72–88 ms`), Regime B (Zynq-7010 FPGA `~42–48 ms`, `~2–4 ms` RF), and Regime C (`10–20 ms` MIPI-CSI + `240 Hz` OLED) | Stage 5 latency ceiling | [Link](blueprints/reference/sub_20ms_latency_scoping.md) |
+| **`opi5_mipi_csi_cameras.md`** | Live Orange Pi 5 (`RK3588S`) CSI audit: `OK-10F030-04` `30-pin` wiring trap, slice-sync reality, `IMX415`/`OV4689`/`IMX464` options & latency table | Stage 5 camera selection | [Link](blueprints/reference/opi5_mipi_csi_cameras.md) |
 
 ---
 
@@ -128,7 +132,7 @@ graph LR
 - **Receiver Compute**: Linux x86_64 host workstation running Ubuntu 22.04 / 24.04 LTS.
 - **Camera Sensors**:
   - Stages 1–4: Standard USB UVC webcam (1080p @ 30/60 fps).
-  - Stage 5: Direct MIPI-CSI camera module (OV5647 / IMX415).
+  - Stage 5: Direct MIPI-CSI camera module (`IMX415` / `OV4689` / `IMX464` via `OK-10F030-04` `30-pin` CSI).
 - **RF Cabling & Gain Control**: SMA coaxial cable for wired loopback testing, using either pre-stream software TX attenuation (`out_voltage0_hardwaregain = -40 to -60 dB` in `ad9361-phy` before enabling TX DMA) or 30–40 dB physical inline attenuators to prevent RX LNA saturation (`-10 dBm`).
 
 ---
