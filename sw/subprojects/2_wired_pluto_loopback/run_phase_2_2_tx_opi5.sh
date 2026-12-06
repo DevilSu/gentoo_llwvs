@@ -11,9 +11,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="recorded"
 DURATION=30
 CODE_RATE="7/8"
+WIDTH=1920
+HEIGHT=1080
 FPS=60
 BPS=1700000
 BPS_MAX=1900000
+QP_MIN=24
+QP_MAX=46
+IR_ROWS=2
+GOP=0
 TX_KBUFS=6
 TX_PIPE=65536
 EXPOSURE=80
@@ -27,9 +33,15 @@ while [[ $# -gt 0 ]]; do
         --mode)      MODE="$2"; shift 2 ;;
         --duration)  DURATION="$2"; shift 2 ;;
         --cr)        CODE_RATE="$2"; shift 2 ;;
+        --width)     WIDTH="$2"; shift 2 ;;
+        --height)    HEIGHT="$2"; shift 2 ;;
         --fps)       FPS="$2"; shift 2 ;;
         --bps)       BPS="$2"; shift 2 ;;
         --bps-max)   BPS_MAX="$2"; shift 2 ;;
+        --qp-min)    QP_MIN="$2"; shift 2 ;;
+        --qp-max)    QP_MAX="$2"; shift 2 ;;
+        --ir-rows)   IR_ROWS="$2"; shift 2 ;;
+        --gop)       GOP="$2"; shift 2 ;;
         --tx-k)      TX_KBUFS="$2"; shift 2 ;;
         --tx-pipe)   TX_PIPE="$2"; shift 2 ;;
         --exposure)  EXPOSURE="$2"; shift 2 ;;
@@ -91,6 +103,11 @@ elif [[ "${MODE}" == "live" ]]; then
     fi
     HDR_INT=$(( FPS / 2 ))
     if [[ "${HDR_INT}" -lt 10 ]]; then HDR_INT=10; fi
+    if [[ "${GOP}" -le 0 ]]; then
+        VSTRIDE=$(( (HEIGHT + 15) / 16 * 16 ))
+        STRIP=$(( IR_ROWS * 16 ))
+        GOP=$(( (VSTRIDE + STRIP - 1) / STRIP + 1 ))
+    fi
     # Step 2.2.6 / 2.3.3: Direct zero-copy V4L2 -> RK3588 MPP MJPEG DEC -> VEPU580 GDR H.264 ENC
     # + zero-buffer leandvbtx_ll (3 lean C binaries, zero GStreamer, zero Python, zero NV12 copy!).
     if [[ "${USE_LL}" -eq 1 && "${USE_ZC}" -eq 1 && -x "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx_ll" ]]; then
@@ -100,8 +117,10 @@ elif [[ "${MODE}" == "live" ]]; then
         fi
         taskset -c 5 "${SCRIPT_DIR}/opi5_mpp_ir_enc" \
             --v4l2 /dev/video0 --v4l2-bufs 2 ${MAX_FRMS_ARG} \
-            --fps "${FPS}" --bps "${BPS}" --bps-max "${BPS_MAX}" --qp-min 26 --qp-max 48 \
-            --gop 35 --ir-rows 2 --hdr-interval "${HDR_INT}" --roi-mode 0 2>/dev/null | \
+            --width "${WIDTH}" --height "${HEIGHT}" \
+            --fps "${FPS}" --bps "${BPS}" --bps-max "${BPS_MAX}" \
+            --qp-min "${QP_MIN}" --qp-max "${QP_MAX}" \
+            --gop "${GOP}" --ir-rows "${IR_ROWS}" --hdr-interval "${HDR_INT}" --roi-mode 0 2>/dev/null | \
         taskset -c 6 "${SCRIPT_DIR}/leansdr/src/apps/leandvbtx_ll" \
             -f 2 --cr "${CODE_RATE}" --rrc-rej 12 --power -6 --s16 \
             --fill --duration "${DURATION}" | \

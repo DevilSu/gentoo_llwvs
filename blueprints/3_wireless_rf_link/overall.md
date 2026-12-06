@@ -11,7 +11,7 @@
 | <span style="color: #EBCB8B;">**RX Node (Stationary)**</span> | **Linux PC Host** (`192.168.1.197` LAN / `100.122.199.31` Tailscale) + **PlutoSDR #2** (`usb:1.2.5`, `192.168.3.1`) + matched SMA antenna |
 | <span style="color: #EBCB8B;">**Carrier Band**</span> | **US ISM `915.0 MHz`** (`902–928 MHz` band, primary) or **`2.45 GHz`** (`2400–2483.5 MHz`, secondary comparison) |
 | <span style="color: #EBCB8B;">**Waveform / FEC**</span> | DVB-S QPSK (`4.00 MSps` / `2.00 MSym/s`, `~2.4 MHz` occupied BW, `RRC alpha = 0.20`), sweep `CR 7/8`, `3/4`, `2/3`, `1/2` |
-| <span style="color: #EBCB8B;">**Status**</span> | <span style="color: #88C0D0;">**NEXT UP — Ready for First Antenna Test (`phase_3_1.md`)**</span> |
+| <span style="color: #EBCB8B;">**Status**</span> | <span style="color: #88C0D0;">**IN PROGRESS — Benchtop `915 MHz` OTA Verified (`24.2–25.7 dB` MER, `VBER=0`, `114.8 ms` native `1080p60` p50; Walk-Around 3.1.3 Next)**</span> |
 
 ---
 

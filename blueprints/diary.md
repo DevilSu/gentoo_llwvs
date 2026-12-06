@@ -235,3 +235,57 @@ With Phase 2.2 pushed (`6ad8266`) and DVS confirming the live `1080p30` hardware
 - **Min-Buffer `1080p60` (`tx_k=4`, clean)**: **`123.16 ms` mean** (`121.14 ms` p50, `113.10 ms` min — rare relock drop).
 - **Certified `0`-Drop Winner (`1080p60`, `tx_k=6, p=64K, rx_b=16K, rx_k=12`)**: **`138.54 ms` raw optical mean** (**`-184.88 ms` / `-57.2%` vs baseline!**), `138.83 ms` p50, `122.75 ms` min, `154.18 ms` p95, `100/100` valid (`0` outliers), **`3,600/3,600` frames in `60 s`**, **`0` drops**, **`VBER = 0.000000`**, `Mean MER = 22.43 dB`, `OPi5 Wi-Fi = 3.05 kbps`, `RK3588 = 44.4 C`.
 - **Stage 2 `< 80 ms` Gate Verdict**: **HONESTLY NOT MET** (`+58.54 ms` raw optical gap; `110.0 ms` direct-display equivalent without Chrome's `28.8 ms` swap chain = `+30.0 ms` physical gap). Crossing `< 80 ms` at `1080p60` requires Stage 5 Zynq FPGA modulator offload (`-26.6 ms` USB 2.0 IIO ring), removing DVB-S `I=12` RS interleaving (`-10.2 ms`), and MIPI-CSI capture (`-15 ms`).
+
+
+---
+
+## Day 8 — 2026-12-05: Cutting the Cord — First Live `915.0 MHz` Over-the-Air `1080p60` Dual-PlutoSDR Stream (`24.23 dB` MER!)
+
+### 1. The Goal & Hypothesis
+With Stage 2 signed off and pushed (`512b699`), DVS disconnected the yellow SMA coaxial jumper and screwed stock ADALM-Pluto dual-band antennas onto PlutoSDR #1 (`TX`, Orange Pi 5) and PlutoSDR #2 (`RX`, Linux PC host). Our goal for Stage 3 Phase 3.1 was to safely verify ambient `915.0 MHz` noise floor, switch PC RX from manual `28 dB` gain to `slow_attack` AGC, ramp TX power (`-20 -> -10 -> 0 dB`), and achieve our first uninterrupted `60-second` live `1920x1080 @ 60 fps` wireless SDR video stream with zero Wi-Fi video bytes.
+
+### 2. Actions & Technical Decisions
+- Created [`setup_ota_rf.sh`](../sw/subprojects/3_wireless_rf_link/setup_ota_rf.sh) with a mandatory `--confirm-antennas` hardware safety interlock blocking any TX gain `> -30.0 dB` (verified exit code `2` without flag) while keeping unused PC Pluto #2 TX muted at `-89.75 dB @ 965.0 MHz`.
+- Reused Stage 2's zero-copy 3-binary TX pipeline (`opi5_mpp_ir_enc --v4l2 /dev/video0` + `leandvbtx_ll --fill` + `pluto_fullduplex_io`, `tx_k=6, tx_pipe=65536`) switched to **`--exposure 0`** (natural bright room auto-exposure) and `:8080` viewer on `--scene video`.
+
+### 3. Failures, Anomalies & Rabbit Holes
+- Minor script glitch: our `60 s` capture helper tried `np.load()` on `/api/latest_frame.npy`, which returns `Content-Type: image/jpeg` (`335 KB`), not a NumPy header — immediately decoded with `cv2.imdecode` without interrupting the live stream.
+- At full `TX = 0.0 dB` on the bench, `66` samples (`0.00037%`) clipped transiently at key-on while `slow_attack` AGC stepped down from `73.0 -> 42.0 dB`, and Pluto #1's TX PA lost `1.67 dB` of `MER` (`24.31 -> 22.64 dB`) compared to `-10.0 dB`.
+
+### 4. Root Causes & Breakthrough Moments
+- **Ambient `915.0 MHz` band was dead quiet** (`RSSI = 116.00 dB` at `73.0 dB` max AGC gain, `ADC rms = 51.2`, `0` clips).
+- **Over-the-air MER actually *beat* coax (`24.23 dB` mean, `24.9 dB` peak vs `22.43 dB` coax!)** because `slow_attack` AGC parked the RX ADC right in its linear sweet spot (`rms = 400`, `peak = 972`, `52.0 dB` gain) with `TX = -10.0 dB` completely free of PA compression! Every `10 dB` TX step (`-20 -> -10 -> 0 dB`) produced a textbook `10.0 dB` AGC step (`62 -> 52 -> 42 dB`), leaving **`31 dB` of spare LNA headroom** at `0 dB` TX (`~44–45 dB` total fade/wall margin!).
+
+### 5. Daily Verdict & Key Metrics
+- **Step 3.1.1 Verdict**: **VERIFIED PASS** (`+34.0 / +43.8 / +52.3 dB` SNR across `-20 / -10 / 0 dB` TX; `0` clips at `-20` & `-10 dB`; `24.31 dB` peak carrier MER, `VBER = 0.0`).
+- **Step 3.1.2 Verdict**: **VERIFIED PASS** (`60.0 s` live `915.0 MHz` OTA `1920x1080 @ 60.00 fps` `CR 7/8`: **`3,601` frames**, **`0` drops during `60 s` window** [1 pre-window AGC settle], **`Mean MER = 24.23 dB` [min `22.9`, max `24.9 dB`]**, **`VBER = 0.000000`**, `first_lock = 41.6 ms`, `CFO = +360.9 Hz`, `std_dt = 4.74 ms`, `p95_dt = 25.71 ms`, `worst max_dt = 37.89 ms`, `RK3588 = 47.2 C` / load `0.59` / encoder `5.9%` CPU).
+
+
+---
+
+## Day 8 (Addendum) — 2026-12-05: Panning Quality Tuning (`720p60` / `2.6 Mbps`), Standalone Native Window & Direct `cv2.imshow` OTA Latency Verification
+
+### 1. The Goal & Hypothesis
+After enjoying the live `915.0 MHz` OTA stream (`19,144+` frames), DVS noticed image noise/blockiness during rapid camera panning and asked whether low TX power was the culprit — then asked to compare `1080p60 @ 2.6 Mbps` vs `720p60 @ 2.6 Mbps`, move off Chrome's JPEG preview to a standalone native window, and directly measure true native-window OTA optical latency without Chrome's estimated `-28.8 ms` swap-chain offset.
+
+### 2. Actions & Technical Decisions
+- Confirmed live RF telemetry remained **bit-exact** (`MER = 25.6 dB`, `VBER = 0.000000`), ruling out TX power completely and isolating three real causes: tight `1.7 Mbps` H.264 bitrate (`0.014 bpp` wasting `~1.4 Mbps` on dummy `PID 0x1FFF` nulls), indoor `60 fps` camera ISO gain, and `:8080/stream.mjpg`'s `800x450 q=58` JPEG preview.
+- Added `--width/--height/--qp-min/--qp-max/--gop` (auto-computing rolling GDR period from `v_stride` and `ir_rows`) to [`run_phase_2_2_tx_opi5.sh`](../sw/subprojects/2_wired_pluto_loopback/run_phase_2_2_tx_opi5.sh).
+- Built standalone zero-browser, zero-JPEG native player [`run_ota_rx_window.py`](../sw/subprojects/3_wireless_rf_link/run_ota_rx_window.py) (auto-calls `POST /api/stop_rx` to release `usb:1.2.5` cleanly from `:8080`, pipes exact-PES H.264 AUs into `avdec_h264` 4-thread slice + `autovideosink sync=false`).
+- Built [`native_gray_timer.py`](../sw/subprojects/3_wireless_rf_link/native_gray_timer.py) (`cv2.imshow` fullscreen stopwatch + bit-identical `12-bit` `60 Hz` Gray-code barcode matching Stage 1's display path, `3.99 ms` render time, `0.0 ms` offline self-test error) and widened the fiducial detector in [`measure_phase_2_3_latency.py`](../sw/subprojects/2_wired_pluto_loopback/measure_phase_2_3_latency.py) for hand-aimed `720p` and `1080p` frames.
+
+### 3. Failures, Anomalies & Rabbit Holes
+- **First native `cv2.imshow` pass yielded only `4–27 / 160` valid reads (`multi_bit_transition` / `±33 ms` outliers)**: Inspecting `phase_2_3_native_ota_1080p60_2p6m_sample.jpg` immediately revealed an overhead ceiling spotlight reflection sitting squarely across Gray tiles `11–13` (our initial `0.66–0.80h` bar sat higher than Chrome's bottom strip), plus `--hz 120` unsynced blits caused tick tearing.
+
+### 4. Root Causes & Breakthrough Moments
+- After lowering the barcode strip in `native_gray_timer.py` (`0.82–0.93h`, tick-locked `--hz 60`) and DVS tilting the camera slightly out of the ceiling light glare, valid reads jumped immediately from **`4–27/160` to `300 / 302` (`99.3%` valid, `0` outliers, `0` drops, `VBER = 0.0`)**!
+- Directly confirmed **two predictions to within a few milliseconds**: (1) going wireless over `915.0 MHz` antennas adds **`~0 ms`** vs coax (`141.50` vs `138.54 ms` Chrome, while improving `MER` to `25.4–25.7 dB`), and (2) bypassing Chrome directly saves **`16.2–26.3 ms`** (`1–1.5` `60 Hz` refresh cycles)!
+- Also proved `1080p60` zero-copy C `--v4l2-bufs 2` beat GStreamer's `v4l2src` buffer chain by `~13–14 ms` (`1080p60` OTA minus GStreamer no-SDR control `79.5 ms` net was only **`+37.6 ms`**!).
+
+### 5. Daily Verdict & Key Metrics
+- **`720p60 @ 2.6 Mbps` Encoder**: `dec_avg = 2.16 ms` + `enc_avg = 2.85 ms` = **`5.01 ms` total**, `avg 4.7 KB` / `max 7.0 KB`, **`0.38 s` GDR heal**, `3.4x` bits/pixel (`std_dt = 3.02 ms` OTA).
+- **Direct Native `cv2.imshow` `915.0 MHz` OTA Optical Latency (`100` valid each, `0` outliers, `0` drops, `VBER = 0.0`)**:
+  - `1080p60 @ 1.7M`: **`117.07 ms` mean / `114.80 ms` p50** (`min 105.78`, `p95 130.14`, `MER 24.8 dB` — **`-26.3 ms`** vs Chrome `141.12 ms` p50!).
+  - `720p60 @ 2.6M`: **`118.70 ms` mean / `117.80 ms` p50** (**`min 99.17 ms`**, `p95 129.49`, `MER 23.7 dB` — **`-16.3 ms`** vs Chrome `134.10 ms` p50!).
+  - `1080p60 @ 2.6M`: **`126.73 ms` mean / `123.24 ms` p50** (`min 110.31`, `p95 143.80`, `MER 24.9 dB` — **`-20.0 ms`** vs Chrome `143.22 ms` p50!).
+- **Native No-SDR GSt RTP Controls**: `720p60 = 61.39 ms` (`58.9` net), `1080p60 = 81.99 ms` (`79.5` net).

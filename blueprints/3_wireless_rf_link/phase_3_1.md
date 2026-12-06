@@ -7,8 +7,8 @@
 | <span style="color: #EBCB8B;">**Parent Blueprint**</span> | [`overall.md`](overall.md) |
 | <span style="color: #EBCB8B;">**Predecessor**</span> | [`../2_wired_pluto_loopback/summary.md`](../2_wired_pluto_loopback/summary.md) |
 | <span style="color: #EBCB8B;">**Target Mode**</span> | Live `1920x1080 @ 60 fps` zero-copy `VEPU580` GDR (`--exposure 0` auto-exposure), `915.0 MHz` (`CR 7/8` bench, `CR 3/4` & `2/3` walk-around) |
-| <span style="color: #EBCB8B;">**Master Evidence Log**</span> | [`backup_evidences.md`](backup_evidences.md) *(to be initialized upon Step 3.1.1 completion)* |
-| <span style="color: #EBCB8B;">**Status**</span> | <span style="color: #EBCB8B;">**DRAFT — Awaiting Antenna Connection**</span> |
+| <span style="color: #EBCB8B;">**Master Evidence Log**</span> | [`backup_evidences.md`](backup_evidences.md) (per `RULE-EVID-001`) |
+| <span style="color: #EBCB8B;">**Status**</span> | <span style="color: #88C0D0;">**IN PROGRESS — Steps 3.1.1, 3.1.2 & 3.1.2b VERIFIED PASS (`24.2 dB` MER, `114.8 ms` native `1080p60` / `99.2 ms` min `720p60`); Ready for Walk-Around (3.1.3)**</span> |
 
 ---
 
@@ -38,6 +38,13 @@
 - **Scope**: Launch Stage 2's zero-copy `1080p60` `VEPU580` GDR pipeline (`--mode live --fps 60 --cr 7/8 --bps 1700000 --bps-max 1900000 --tx-k 6 --tx-pipe 65536 --exposure 0`) over the air at `TX = -10.0 dB` (ramping to `0.0 dB` if `MER < 18 dB`).
 - **Pass Criteria**: `MER >= 18.0 dB`, `VBER = 0.000000`, `0` lock drops over `60 s` (`~3,600` frames @ `60 fps`), OPi5 Wi-Fi TX `< 10 kbps` (zero Wi-Fi video), natural room brightness under `--exposure 0`.
 
+### <span style="color: #81A1C1;">**2.2b Step 3.1.2b: Bitrate Sweep, Native RX Window & Direct OTA Optical Latency Verification**</span>
+- **Scope**:
+  - Sweep `2.6 / 2.8 Mbps` video bitrate (`+53%` inside `3.225 Mbps` `CR 7/8` pipe) at both `1080p60` (`0.57 s` GDR sweep) and `720p60` (`qp_min=20`, `gop=24`, **`0.38 s` GDR sweep**, `3.4x` bits/pixel, `5.01 ms` zero-copy dec+enc) using new `--width/--height/--qp-min/--qp-max/--gop` flags in `run_phase_2_2_tx_opi5.sh`.
+  - Deploy standalone zero-browser, zero-JPEG native GStreamer window player [`run_ota_rx_window.py`](../../sw/subprojects/3_wireless_rf_link/run_ota_rx_window.py) (auto-releases `:8080` from `usb:1.2.5`) and native OpenCV optical stopwatch [`native_gray_timer.py`](../../sw/subprojects/3_wireless_rf_link/native_gray_timer.py) (`cv2.imshow`, glare-free bottom strip `0.82–0.93h`).
+  - Measure `100`-frame single-clock OTA optical latency across Chrome and native `cv2.imshow` (`1080p60 @ 1.7M`, `1080p60 @ 2.6M`, `720p60 @ 2.6M`) plus no-SDR RTP controls.
+- **Result**: **VERIFIED PASS** (`300/302` valid native reads, `0` outliers, `0` drops, `VBER = 0.0`, `MER = 23.7–24.9 dB`). Direct native medians: **`114.80 ms`** (`1080p60 @ 1.7M`, mean `117.07 ms`), **`117.80 ms`** (`720p60 @ 2.6M`, mean `118.70 ms`, **`99.17 ms` min!**), **`123.24 ms`** (`1080p60 @ 2.6M`, mean `126.73 ms`) — proving **`16.2–26.3 ms`** saved over Chrome (`134.9–146.0 ms`) and **`~0 ms`** RF penalty vs coax.
+
 ### <span style="color: #81A1C1;">**2.3 Step 3.1.3: Detached Battery-Powered Walk-Around Test & Live Telemetry Log**</span>
 - **Scope**:
   - Launch OPi5 TX detached (`nohup ... </dev/null >/tmp/ota_tx.log 2>&1 &`) so the stream **continues uninterrupted even if OPi5 walks outside Wi-Fi range**.
@@ -56,7 +63,8 @@
 
 | Step | Task | Target Metric | Status |
 | :---: | :--- | :--- | :---: |
-| **3.1.1** | Antennas + OTA gain & `slow_attack` AGC | Zero ADC clips, clean noise floor, `>= 25 dB` SNR @ `1 m` | <span style="color: #EBCB8B;">**Pending**</span> |
-| **3.1.2** | `60 s` stationary OTA `1080p60` (`CR 7/8`) | `MER >= 18 dB`, `VBER = 0`, `0` drops, `< 10 kbps` Wi-Fi | <span style="color: #EBCB8B;">**Pending**</span> |
+| **3.1.1** | Antennas + OTA gain & `slow_attack` AGC | Zero ADC clips, clean noise floor, `>= 25 dB` SNR @ `1 m` | <span style="color: #A3BE8C;">**PASS (`+43.8 dB` SNR, `24.3 dB` MER)**</span> ([Evid](backup_evidences.md#step-311-pre-configure-ota-rf-gains--slow_attack-agc-9150-mhz-benchtop)) |
+| **3.1.2** | `60 s` stationary OTA `1080p60` (`CR 7/8`) | `MER >= 18 dB`, `VBER = 0`, `0` drops, `< 10 kbps` Wi-Fi | <span style="color: #A3BE8C;">**PASS (`3,601` frms, `24.2 dB` MER, `0` drops)**</span> ([Evid](backup_evidences.md#step-312-stationary-60-s-over-the-air-1080p60-link--stability-check-cr-78)) |
+| **3.1.2b** | `2.6M` sweep + native RX window + 6-run OTA latency | `0` drops, `VBER = 0`, direct `cv2.imshow` vs Chrome timing | <span style="color: #A3BE8C;">**PASS (`114.8 ms` `1080p` / `117.8 ms` `720p` p50)**</span> ([Evid](backup_evidences.md#step-312b-panning-bitrate-sweep-720p60--1080p60--26-mbps-native-window-player--6-run-ota-optical-latency-benchmark-chrome-vs-native-cv2imshow)) |
 | **3.1.3** | Detached battery walk-around (`CR 3/4`) | Smooth walking feed + `< 1.5 s` blind re-lock + `0.57 s` GDR heal | <span style="color: #EBCB8B;">**Pending**</span> |
 | **3.1.4** | Boundary-room `CR 2/3` & `1/2` check | Quantified `VBER` recovery margin logged in `backup_evidences.md` | <span style="color: #EBCB8B;">**Pending**</span> |

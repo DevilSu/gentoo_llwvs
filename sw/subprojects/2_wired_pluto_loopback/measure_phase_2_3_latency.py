@@ -40,43 +40,44 @@ def gray_to_bin(g: int) -> int:
 def decode_gray_barcode(bgr: np.ndarray, arr_epoch_ms: float, annotate: bool = False):
     """Locate Green/Magenta fiducials & decode 12-bit 60 Hz Gray-code optical timestamp."""
     h, w = bgr.shape[:2]
-    # Search across laptop display band (y in 38%..58% avoids palmrest stickers)
-    y0, y1 = int(h * 0.35), int(h * 0.60)
-    x0, x1 = int(w * 0.22), int(w * 0.78)
+    # Search wide display region (handles hand-aimed webcam + both 1080p and 720p)
+    y0, y1 = int(h * 0.10), int(h * 0.90)
+    x0, x1 = int(w * 0.05), int(w * 0.95)
     roi = bgr[y0:y1, x0:x1].astype(np.int16)
     B, G, R = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
 
+    min_px = max(15, int(round(40.0 * (w / 1920.0) ** 2)))
     # Left green fiducial (#00FF00): cool LCD/webcam renders high G & very low R (G - R >> 120)
-    mid_x = (x1 - x0) // 2
-    score_g = (G[:, :mid_x] - R[:, :mid_x]) * (G[:, :mid_x] > 140)
+    score_g = (G[:, :int((x1 - x0) * 0.70)] - R[:, :int((x1 - x0) * 0.70)]) * (G[:, :int((x1 - x0) * 0.70)] > 140)
     g_max = int(score_g.max())
     if g_max < 90:
         return None, f"fiducial_g_weak(g={g_max})", None
 
     gy, gx = np.where(score_g >= int(g_max * 0.75))
-    if gy.size < 40:
+    if gy.size < min_px:
         return None, f"fiducial_g_small(g={gy.size})", None
 
     xL = float(np.median(gx)) + x0
     yL = float(np.median(gy)) + y0
-    bar_h = max(10.0, float(np.percentile(gy, 90) - np.percentile(gy, 10)))
+    bar_h = max(8.0, float(np.percentile(gy, 90) - np.percentile(gy, 10)))
 
-    # Right magenta fiducial (#FF00FF): search strictly along the same horizontal band as yL
-    ry0 = max(0, int(round(yL - y0 - bar_h * 1.4)))
-    ry1 = min(y1 - y0, int(round(yL - y0 + bar_h * 1.4)))
-    score_m = np.minimum(R[ry0:ry1, mid_x:], B[ry0:ry1, mid_x:]) - G[ry0:ry1, mid_x:]
+    # Right magenta fiducial (#FF00FF): search strictly along the same horizontal band right of xL
+    ry0 = max(0, int(round(yL - y0 - bar_h * 1.6)))
+    ry1 = min(y1 - y0, int(round(yL - y0 + bar_h * 1.6)))
+    rx_start = min(x1 - x0 - 10, max(0, int(round(xL - x0 + w * 0.10))))
+    score_m = np.minimum(R[ry0:ry1, rx_start:], B[ry0:ry1, rx_start:]) - G[ry0:ry1, rx_start:]
     m_max = int(score_m.max())
     if m_max < 35:
         return None, f"fiducial_m_weak(m={m_max})", None
 
     my, mx = np.where(score_m >= max(25, int(m_max * 0.70)))
-    if my.size < 40:
+    if my.size < min_px:
         return None, f"fiducial_m_small(m={my.size})", None
 
-    xR = float(np.median(mx)) + x0 + mid_x
+    xR = float(np.median(mx)) + x0 + rx_start
     yR = float(np.median(my)) + y0 + ry0
     span_x = xR - xL
-    if span_x < 250.0:
+    if span_x < w * 0.12:
         return None, f"span_too_small({span_x:.1f})", None
     tw = span_x / 15.0  # Distance between tile 0 center and tile 15 center is 15 tile widths
     rx = max(2, int(tw * 0.22))
